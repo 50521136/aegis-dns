@@ -158,6 +158,23 @@ jobs:
           done
           ls -lh
 
+      # 更新说明取自 annotated tag 的备注（git tag -a vX -F notes.md）。
+      # checkout 只拉提交不拉 tag 对象，备注会丢，所以这里单独再 fetch 一次 tag。
+      # 没写备注（轻量 tag）时 notes.md 为空，下面会回落到 GitHub 自动生成。
+      - name: Release notes from tag annotation
+        id: notes
+        run: |
+          set -euo pipefail
+          TAG="${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}"
+          git fetch --force origin "refs/tags/${TAG}:refs/tags/${TAG}"
+          if [ "$(git cat-file -t "$TAG")" = "tag" ]; then
+            git tag -l --format='%(contents)' "$TAG" | sed '/-----BEGIN PGP SIGNATURE-----/,$d' > notes.md
+          else
+            : > notes.md
+          fi
+          if [ -s notes.md ]; then echo "has_notes=true" >> "$GITHUB_OUTPUT"; else echo "has_notes=false" >> "$GITHUB_OUTPUT"; fi
+          cat notes.md
+
       - name: Upload to release
         uses: softprops/action-gh-release@v2
         with:
@@ -165,7 +182,8 @@ jobs:
           files: |
             out/*.tar.gz
             out/*.zip
-          generate_release_notes: true
+          body_path: ${{ steps.notes.outputs.has_notes == 'true' && 'notes.md' || '' }}
+          generate_release_notes: ${{ steps.notes.outputs.has_notes != 'true' }}
           draft: false
           prerelease: false
 
