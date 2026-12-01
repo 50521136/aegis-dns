@@ -10,7 +10,9 @@
 package selfupdate
 
 import (
+	"archive/tar"
 	"bufio"
+	"compress/gzip"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -34,8 +36,18 @@ import (
 	"github.com/50521136/aegis-dns/server/internal/version"
 )
 
-// httpTimeout 是单次 HTTP 请求的超时。
-const httpTimeout = 60 * time.Second
+// API 请求和资产下载需要不同的超时：大资产走慢链路时不能按 60 秒整体截断。
+const (
+	httpTimeout          = 60 * time.Second
+	assetDownloadTimeout = 5 * time.Minute
+)
+
+var releaseMirrors = []string{
+	"https://ghfast.top/",
+	"https://gh-proxy.com/",
+	"https://hk.gh-proxy.com/",
+	"https://edgeone.gh-proxy.com/",
+}
 
 // Release 是一次发布的元信息。
 type Release struct {
@@ -52,6 +64,7 @@ type Asset struct {
 	Name               string `json:"name"`
 	BrowserDownloadURL string `json:"browser_download_url"`
 	Size               int64  `json:"size"`
+	Digest             string `json:"digest"`
 }
 
 // CheckResult 是更新检查结果。
@@ -152,8 +165,10 @@ func Check(ctx context.Context, repo, component, channel, current string) (*Chec
 		return res, nil
 	}
 
-	// 校验和来自同一次发布的 checksums.txt。
-	if sum, err := fetchChecksum(ctx, repo, rel.Tag, assets, want); err == nil {
+	// GitHub API 的资产摘要来自受信 API，不依赖下载镜像。
+	if digest := assetDigest(assets, want); digest != "" {
+		res.SHA256 = digest
+	} else if sum, err := fetchChecksum(ctx, repo, rel.Tag, assets, want); err == nil {
 		res.SHA256 = sum
 	} else {
 		res.Reason = "已找到新版本，但未能取到校验和"
@@ -239,6 +254,23 @@ func fetchAssets(ctx context.Context, repo, tag string) ([]Asset, error) {
 	return payload.Assets, nil
 }
 
+func assetDigest(assets []Asset, want string) string {
+	for _, a := range assets {
+		if a.Name != want {
+			continue
+		}
+		digest := strings.TrimPrefix(strings.ToLower(a.Digest), "sha256:")
+		if len(digest) != 64 {
+			return ""
+		}
+		if _, err := hex.DecodeString(digest); err != nil {
+			return ""
+		}
+		return digest
+	}
+	return ""
+}
+
 // fetchChecksum 从发布的 checksums.txt 里取指定文件的 SHA-256。
 func fetchChecksum(ctx context.Context, repo, tag string, assets []Asset, want string) (string, error) {
 	var checksumURL string
@@ -278,6 +310,84 @@ func fetchChecksum(ctx context.Context, repo, tag string, assets []Asset, want s
 	return "", fmt.Errorf("checksums.txt 中没有 %s 的记录", want)
 }
 
+func assetClient() *http.Client {
+	if tr := currentTransport(); tr != nil {
+		return &http.Client{Timeout: assetDownloadTimeout, Transport: tr}
+	}
+	return &http.Client{Timeout: assetDownloadTimeout}
+}
+
+func downloadURLs(raw string) []string {
+	urls := make([]string, 0, len(releaseMirrors)+1)
+	if currentTransport() != nil {
+		urls = append(urls, raw)
+	}
+	for _, mirror := range releaseMirrors {
+		if strings.HasPrefix(raw, "https://github.com/") {
+			urls = append(urls, mirror+raw)
+		}
+	}
+	urls = append(urls, raw)
+	return urls
+}
+
+func downloadOne(ctx context.Context, url, wantSHA string, dst io.Writer) error {
+	attemptCtx, cancel := context.WithTimeout(ctx, assetDownloadTimeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(attemptCtx, http.MethodGet, url, nil)
+	if err != nil {
+		return err
+	}
+	resp, err := assetClient().Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("HTTP %d", resp.StatusCode)
+	}
+	h := sha256.New()
+	if _, err := io.Copy(io.MultiWriter(dst, h), io.LimitReader(resp.Body, (200<<20)+1)); err != nil {
+		return err
+	}
+	if !strings.EqualFold(hex.EncodeToString(h.Sum(nil)), wantSHA) {
+		return fmt.Errorf("SHA-256 不匹配或更新包超过 200 MiB")
+	}
+	return nil
+}
+
+func downloadVerified(ctx context.Context, rawURL, wantSHA string) (string, error) {
+	if wantSHA == "" {
+		return "", fmt.Errorf("缺少校验和，拒绝应用未经验证的更新")
+	}
+	var errs []string
+	deadline := time.Now().Add(assetDownloadTimeout)
+	for _, url := range downloadURLs(rawURL) {
+		remaining := time.Until(deadline)
+		if remaining <= 0 {
+			errs = append(errs, "下载总时限已到")
+			break
+		}
+		attemptCtx, cancel := context.WithTimeout(ctx, remaining)
+		tmp, err := os.CreateTemp("", "aegis-update-*.tar.gz")
+		if err != nil {
+			cancel()
+			return "", err
+		}
+		err = downloadOne(attemptCtx, url, wantSHA, tmp)
+		cancel()
+		if closeErr := tmp.Close(); err == nil {
+			err = closeErr
+		}
+		if err == nil {
+			return tmp.Name(), nil
+		}
+		os.Remove(tmp.Name())
+		errs = append(errs, url+": "+err.Error())
+	}
+	return "", fmt.Errorf("所有更新下载源均失败：%s", strings.Join(errs, "; "))
+}
+
 // Apply 下载并应用更新。
 //
 // 返回需要重启才能生效（调用方据此决定是否退出进程让 systemd 拉起）。
@@ -285,46 +395,12 @@ func Apply(ctx context.Context, url, wantSHA string) error {
 	if url == "" {
 		return fmt.Errorf("更新地址为空")
 	}
-	if wantSHA == "" {
-		return fmt.Errorf("缺少校验和，拒绝应用未经验证的更新")
-	}
-
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	tmpName, err := downloadVerified(ctx, url, wantSHA)
 	if err != nil {
 		return err
 	}
-	resp, err := client().Do(req)
-	if err != nil {
-		return fmt.Errorf("下载更新失败: %w", err)
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("下载更新返回 %d", resp.StatusCode)
-	}
-
-	// 先落到临时文件并校验，再交给 selfupdate 做原子替换。
-	tmp, err := os.CreateTemp("", "aegis-update-*.tar.gz")
-	if err != nil {
-		return err
-	}
-	tmpName := tmp.Name()
 	defer os.Remove(tmpName)
 
-	h := sha256.New()
-	if _, err := io.Copy(io.MultiWriter(tmp, h), io.LimitReader(resp.Body, 200<<20)); err != nil {
-		tmp.Close()
-		return fmt.Errorf("写入更新包失败: %w", err)
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-
-	got := hex.EncodeToString(h.Sum(nil))
-	if !strings.EqualFold(got, wantSHA) {
-		return fmt.Errorf("校验和不匹配：期望 %s，实际 %s（已中止更新）", wantSHA, got)
-	}
-
-	// 发布产物是 tar.gz，需要先解出二进制。
 	binPath, cleanup, err := extractBinary(tmpName)
 	if err != nil {
 		return err
@@ -336,46 +412,19 @@ func Apply(ctx context.Context, url, wantSHA string) error {
 		return err
 	}
 	defer f.Close()
-
 	if err := selfupdate.Apply(f, selfupdate.Options{}); err != nil {
 		return fmt.Errorf("替换二进制失败: %w", err)
 	}
 	return nil
 }
 
-// ApplyFile 把解压出的二进制替换到指定路径（用于 apid 更新 dnsd 的场景）。
+// ApplyFile 把解压出的二进制原子替换到指定路径。
 func ApplyFile(ctx context.Context, url, wantSHA, targetPath string) error {
-	if wantSHA == "" {
-		return fmt.Errorf("缺少校验和，拒绝应用未经验证的更新")
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	tmpName, err := downloadVerified(ctx, url, wantSHA)
 	if err != nil {
 		return err
 	}
-	resp, err := client().Do(req)
-	if err != nil {
-		return fmt.Errorf("下载更新失败: %w", err)
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("下载更新返回 %d", resp.StatusCode)
-	}
-	tmp, err := os.CreateTemp("", "aegis-update-*.tar.gz")
-	if err != nil {
-		return err
-	}
-	tmpName := tmp.Name()
 	defer os.Remove(tmpName)
-
-	h := sha256.New()
-	if _, err := io.Copy(io.MultiWriter(tmp, h), io.LimitReader(resp.Body, 200<<20)); err != nil {
-		tmp.Close()
-		return err
-	}
-	tmp.Close()
-	if got := hex.EncodeToString(h.Sum(nil)); !strings.EqualFold(got, wantSHA) {
-		return fmt.Errorf("校验和不匹配：期望 %s，实际 %s（已中止更新）", wantSHA, got)
-	}
 
 	binPath, cleanup, err := extractBinary(tmpName)
 	if err != nil {
@@ -383,11 +432,82 @@ func ApplyFile(ctx context.Context, url, wantSHA, targetPath string) error {
 	}
 	defer cleanup()
 
-	// 备份旧文件，便于回滚。
-	if _, err := os.Stat(targetPath); err == nil {
-		_ = copyFile(targetPath, targetPath+".bak")
+	readyPath, err := prepareAtomicBinary(binPath, targetPath)
+	if err != nil {
+		return err
 	}
-	return copyFile(binPath, targetPath)
+	defer os.Remove(readyPath)
+
+	var backupPath string
+	if _, err := os.Stat(targetPath); err == nil {
+		backupPath = targetPath + ".bak-" + time.Now().UTC().Format("20060102T150405Z")
+		if err := copyFile(targetPath, backupPath); err != nil {
+			return fmt.Errorf("备份旧二进制失败: %w", err)
+		}
+	} else if !os.IsNotExist(err) {
+		return err
+	}
+	if err := os.Rename(readyPath, targetPath); err != nil {
+		if backupPath != "" {
+			os.Remove(backupPath)
+		}
+		return err
+	}
+	return nil
+}
+
+func prepareAtomicBinary(src, dst string) (string, error) {
+	dir := filepath.Dir(dst)
+	mode := os.FileMode(0755)
+	if info, err := os.Stat(dst); err == nil {
+		mode = info.Mode().Perm()
+	} else if !os.IsNotExist(err) {
+		return "", err
+	}
+	tmp, err := os.CreateTemp(dir, ".aegis-update-*")
+	if err != nil {
+		return "", err
+	}
+	tmpPath := tmp.Name()
+	failed := true
+	defer func() {
+		if failed {
+			os.Remove(tmpPath)
+		}
+	}()
+	in, err := os.Open(src)
+	if err != nil {
+		tmp.Close()
+		return "", err
+	}
+	_, copyErr := io.Copy(tmp, in)
+	in.Close()
+	if copyErr != nil {
+		tmp.Close()
+		return "", copyErr
+	}
+	if err := tmp.Chmod(mode); err != nil {
+		tmp.Close()
+		return "", err
+	}
+	if err := tmp.Sync(); err != nil {
+		tmp.Close()
+		return "", err
+	}
+	if err := tmp.Close(); err != nil {
+		return "", err
+	}
+	failed = false
+	return tmpPath, nil
+}
+
+func atomicReplace(src, dst string) error {
+	tmpPath, err := prepareAtomicBinary(src, dst)
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmpPath)
+	return os.Rename(tmpPath, dst)
 }
 
 // RestartService 通过 systemctl 重启指定服务。
@@ -405,34 +525,87 @@ func RestartService(ctx context.Context, unit string) error {
 	return nil
 }
 
-// extractBinary 从 tar.gz 里解出可执行文件，返回其临时路径。
+// extractBinary 从 tar.gz 里安全解出唯一可执行文件，返回其临时路径。
 func extractBinary(tarPath string) (string, func(), error) {
 	dir, err := os.MkdirTemp("", "aegis-extract-*")
 	if err != nil {
 		return "", func() {}, err
 	}
 	cleanup := func() { os.RemoveAll(dir) }
-
-	cmd := exec.Command("tar", "xzf", tarPath, "-C", dir)
-	if out, err := cmd.CombinedOutput(); err != nil {
+	f, err := os.Open(tarPath)
+	if err != nil {
 		cleanup()
-		return "", func() {}, fmt.Errorf("解压更新包失败: %w (%s)", err, strings.TrimSpace(string(out)))
+		return "", func() {}, err
 	}
-	// 找到解出的可执行文件（发布包结构是 <dir>/<binary>）。
+	gz, err := gzip.NewReader(f)
+	if err != nil {
+		f.Close()
+		cleanup()
+		return "", func() {}, fmt.Errorf("打开 gzip 更新包失败: %w", err)
+	}
+	defer f.Close()
+	defer gz.Close()
+	tr := tar.NewReader(gz)
 	var found string
-	_ = filepath.Walk(dir, func(p string, info os.FileInfo, err error) error {
-		if err != nil || info == nil || info.IsDir() {
-			return nil
+	count := 0
+	fail := func(err error) (string, func(), error) {
+		cleanup()
+		return "", func() {}, err
+	}
+	for {
+		h, err := tr.Next()
+		if err == io.EOF {
+			break
 		}
-		if info.Mode()&0o111 != 0 {
-			found = p
-			return io.EOF // 找到即停
+		if err != nil {
+			return fail(fmt.Errorf("读取更新包失败: %w", err))
 		}
-		return nil
-	})
+		count++
+		if count > 1000 {
+			return fail(fmt.Errorf("更新包文件项过多"))
+		}
+		name := filepath.Clean(h.Name)
+		if strings.Contains(h.Name, "\\") || filepath.IsAbs(h.Name) || name == ".." || strings.HasPrefix(name, ".."+string(filepath.Separator)) {
+			return fail(fmt.Errorf("更新包包含越界路径"))
+		}
+		dst := filepath.Join(dir, name)
+		switch h.Typeflag {
+		case tar.TypeDir:
+			if err := os.MkdirAll(dst, 0700); err != nil {
+				return fail(err)
+			}
+		case tar.TypeReg, tar.TypeRegA:
+			if h.Size < 0 || h.Size > 200<<20 {
+				return fail(fmt.Errorf("更新文件大小不合法"))
+			}
+			if err := os.MkdirAll(filepath.Dir(dst), 0700); err != nil {
+				return fail(err)
+			}
+			out, err := os.OpenFile(dst, os.O_CREATE|os.O_EXCL|os.O_WRONLY, os.FileMode(h.Mode)&0755)
+			if err != nil {
+				return fail(err)
+			}
+			_, copyErr := io.CopyN(out, tr, h.Size)
+			closeErr := out.Close()
+			if copyErr != nil {
+				return fail(copyErr)
+			}
+			if closeErr != nil {
+				return fail(closeErr)
+			}
+			if os.FileMode(h.Mode)&0111 != 0 {
+				if found != "" {
+					return fail(fmt.Errorf("更新包包含多个可执行文件"))
+				}
+				found = dst
+			}
+		default:
+			return fail(fmt.Errorf("更新包包含不支持的文件类型"))
+		}
+	}
 	if found == "" {
 		cleanup()
-		return "", func() {}, fmt.Errorf("更新包里没有可执行文件")
+		return "", func() {}, fmt.Errorf("更新包中没有唯一普通可执行文件")
 	}
 	return found, cleanup, nil
 }

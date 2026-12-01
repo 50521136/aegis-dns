@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -1312,11 +1313,11 @@ func (s *Server) handleAdminApplyUpdate(w http.ResponseWriter, r *http.Request) 
 	messages := []string{}
 
 	if req.Component == "dnsd" || req.Component == "all" {
-		res, err := selfupdate.Check(ctx, repo, "aegis-dnsd", channel, version.Version)
+		res, err := selfupdate.Check(ctx, repo, "aegis-dnsd", channel, dnsdVersion(s.dnsdBinaryPath(), version.Version))
 		if err != nil {
 			messages = append(messages, "检查 dnsd 更新失败："+err.Error())
 		} else if !res.UpdateAvailable {
-			messages = append(messages, "dnsd 已是最新（"+version.Version+"）")
+			messages = append(messages, "dnsd 已是最新（"+dnsdVersion(s.dnsdBinaryPath(), version.Version)+"）")
 		} else {
 			target := s.dnsdBinaryPath()
 			if err := selfupdate.ApplyFile(ctx, res.URL, res.SHA256, target); err != nil {
@@ -1344,7 +1345,6 @@ func (s *Server) handleAdminApplyUpdate(w http.ResponseWriter, r *http.Request) 
 			} else {
 				applied = append(applied, "apid")
 				messages = append(messages, "apid 已更新到 "+res.Latest+"，进程即将重启")
-				// 先把响应写出去，再退出进程 —— 否则前端拿到的是连接中断。
 				writeJSON(w, http.StatusOK, map[string]any{
 					"applied": applied, "message": strings.Join(messages, "；"), "restarting": true,
 				})
@@ -1358,9 +1358,34 @@ func (s *Server) handleAdminApplyUpdate(w http.ResponseWriter, r *http.Request) 
 	}
 
 	s.store.LogAudit(r.Context(), currentUser(r).ID, "admin_apply_update", strings.Join(applied, ","), clientIP(r, s.cfg.API.TrustedProxies))
-	writeJSON(w, http.StatusOK, map[string]any{
+	status := http.StatusOK
+	if len(applied) == 0 {
+		for _, message := range messages {
+			if strings.Contains(message, "失败：") {
+				status = http.StatusBadGateway
+				break
+			}
+		}
+	}
+	writeJSON(w, status, map[string]any{
 		"applied": applied, "message": strings.Join(messages, "；"), "restarting": false,
 	})
+}
+
+func dnsdVersion(path, fallback string) string {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, path, "-version").Output()
+	if err != nil {
+		return fallback
+	}
+	fields := strings.Fields(string(out))
+	for _, field := range fields {
+		if strings.Count(field, ".") >= 2 && field[0] >= '0' && field[0] <= '9' {
+			return field
+		}
+	}
+	return fallback
 }
 
 // dnsdBinaryPath 推断 dnsd 二进制路径。

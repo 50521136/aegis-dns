@@ -371,7 +371,7 @@ func (s *Server) Run(ctx context.Context) error {
 		Handler:           handler,
 		ReadHeaderTimeout: 10 * time.Second,
 		IdleTimeout:       120 * time.Second,
-		WriteTimeout:      120 * time.Second,
+		WriteTimeout:      6 * time.Minute,
 	}
 
 	// 按已保存的设置初始化出口代理（订阅拉取 + 在线更新）。
@@ -404,7 +404,7 @@ func (s *Server) Run(ctx context.Context) error {
 				TLSConfig:         tlsCfg,
 				ReadHeaderTimeout: 10 * time.Second,
 				IdleTimeout:       120 * time.Second,
-				WriteTimeout:      120 * time.Second,
+				WriteTimeout:      6 * time.Minute,
 			}
 			go func() {
 				s.log.Info("API 已启动（HTTPS 面板）", "addr", s.cfg.API.TLSListen)

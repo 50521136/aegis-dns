@@ -96,7 +96,7 @@ export async function checkUpdate(): Promise<UpdateInfo> {
 export async function applyUpdate(
   component: 'apid' | 'dnsd' | 'all',
 ): Promise<UpdateApplyResult> {
-  const { data } = await api.post<UpdateApplyResult>('/admin/update/apply', { component })
+  const { data } = await api.post<UpdateApplyResult>('/admin/update/apply', { component }, { timeout: 360000 })
   return data
 }
 
