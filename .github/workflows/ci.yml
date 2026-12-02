@@ -7,6 +7,18 @@ on:
     branches: [main]
 
 jobs:
+  installer:
+    name: Installer regression tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Shell syntax
+        run: bash -n deploy/install.sh && bash -n deploy/test-install.sh
+
+      - name: Isolated install and rollback tests
+        run: sudo env TMPDIR="$RUNNER_TEMP" bash deploy/test-install.sh
+
   go:
     name: Go build & test
     runs-on: ubuntu-latest

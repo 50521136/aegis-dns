@@ -82,8 +82,8 @@ type Handler struct {
 	// 各自打上游（详见 inflight.go）。
 	flight *flightGroup
 
-	// limiters 是每租户的令牌桶，按需创建。
-	limiters sync.Map
+	// 限速配置由发布路径换代；请求只读该代，不能用旧配置回写新桶。
+	limiters atomic.Pointer[tenantLimiters]
 
 	// 运行时可变参数从快照读取，这里缓存一份以便热路径少一次接口调用。
 	defaults atomic.Pointer[model.Defaults]
@@ -162,6 +162,9 @@ func (h *Handler) ApplyDefaults(d model.Defaults) {
 	if d.QueryTimeout <= 0 {
 		d.QueryTimeout = 3000
 	}
+	if current := h.limiters.Load(); current == nil || current.qps != d.RateLimitQPS {
+		h.limiters.Store(&tenantLimiters{qps: d.RateLimitQPS})
+	}
 	h.defaults.Store(&d)
 
 	// 不可变信号量通过原子指针换代。请求 acquire 时固定持有该代，release
@@ -170,10 +173,9 @@ func (h *Handler) ApplyDefaults(d model.Defaults) {
 		next := semaphore(make(chan struct{}, d.MaxInflight))
 		h.sem.Store(&next)
 	}
-	if c := h.cache.Load(); c != nil {
-		c.minTTL = d.CacheMinTTL
-		c.maxTTL = d.CacheMaxTTL
-	}
+	// Cache configuration belongs to an immutable generation. ResizeCache
+	// publishes a replacement when capacity or TTL changes; mutating the old
+	// cache here would race with in-flight writers and hide the TTL change.
 	if h.collector != nil {
 		h.collector.SetQueryLogEnabled(d.EnableQueryLog)
 	}
@@ -282,7 +284,8 @@ func (h *Handler) HandleContext(parent context.Context, w dns.ResponseWriter, re
 	// 说明时间花在了别处（排在同一个 defer 区间里的并发闸门/配额/限流），
 	// 混在一起就把真正的原因掩盖了。现在拆成 identify / 闸门 / 校验三段。
 	identifyStart := time.Now()
-	snap := h.registry.Load()
+	snap, releaseSnapshot := h.registry.Acquire()
+	defer releaseSnapshot()
 	user := h.identify(snap, w, req, hint)
 	observe(stageIdentify, time.Since(identifyStart))
 	if user == nil {
@@ -372,12 +375,10 @@ func (h *Handler) HandleContext(parent context.Context, w dns.ResponseWriter, re
 	}
 
 	// 限流（按租户）。
-	if d.RateLimitQPS > 0 {
-		if !h.allow(user.UserID, d.RateLimitQPS) {
-			h.record(user.UserID, q, "blocked", "REFUSED", time.Since(start), w)
-			writeMsg(w, req, refusedResponse(req))
-			return
-		}
+	if !h.allow(user.UserID) {
+		h.record(user.UserID, q, "blocked", "REFUSED", time.Since(start), w)
+		writeMsg(w, req, refusedResponse(req))
+		return
 	}
 
 	// 特殊域名：本地回环、DoH 探针。
@@ -769,20 +770,24 @@ func (h *Handler) specialDomain(req *dns.Msg) (*dns.Msg, bool) {
 	return nil, false
 }
 
-// allow 按租户做令牌桶限流。
-func (h *Handler) allow(userID string, qps int) bool {
-	if userID == "" {
+// tenantLimiters owns one immutable rate configuration and lazy per-tenant
+// buckets. Only ApplyDefaults publishes a new generation; requests never do.
+type tenantLimiters struct {
+	qps     int
+	buckets sync.Map
+}
+
+// allow reads the currently published rate, not a request's stale defaults.
+// Unchanged settings preserve balances; a changed rate starts a fresh generation.
+func (h *Handler) allow(userID string) bool {
+	current := h.limiters.Load()
+	if userID == "" || current == nil || current.qps <= 0 {
 		return true
 	}
-	v, ok := h.limiters.Load(userID)
+	v, ok := current.buckets.Load(userID)
 	if !ok {
-		// burst 取 qps 的 2 倍但不小于 10，容忍瞬时突发。
-		burst := qps * 2
-		if burst < 10 {
-			burst = 10
-		}
-		lim := rate.NewLimiter(rate.Limit(qps), burst)
-		v, _ = h.limiters.LoadOrStore(userID, lim)
+		burst := max(current.qps*2, 10)
+		v, _ = current.buckets.LoadOrStore(userID, rate.NewLimiter(rate.Limit(current.qps), burst))
 	}
 	return v.(*rate.Limiter).Allow()
 }

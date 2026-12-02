@@ -59,6 +59,9 @@ type Pool struct {
 	// fallback 是备用上游池：只有主池全部失败时才启用。
 	// 与 AdGuard Home 的 fallback_dns 同义。
 	fallback *Pool
+	// transport 指向 Cache 持有的连接池。策略包装器只持有配置，不拥有连接。
+	transport *Pool
+	cacheKey  string // 仅 Cache 的连接池设置，创建后不变。
 }
 
 // NewPool 按地址列表创建一个上游池。
@@ -205,39 +208,53 @@ func (p *Pool) Exchange(ctx context.Context, req *dns.Msg) (*dns.Msg, error) {
 // 多上游竞速时「到底是谁答的」只能在这里拿到 —— 出问题要判断是主上游
 // 挂了还是 fallback 在顶，日志里没有这个信息就只能靠猜。
 func (p *Pool) ExchangeWithSource(ctx context.Context, req *dns.Msg) (*dns.Msg, string, error) {
+	return p.exchangeWithSource(ctx, req, make(map[*Pool]bool))
+}
+
+func (p *Pool) exchangeWithSource(ctx context.Context, req *dns.Msg, seen map[*Pool]bool) (*dns.Msg, string, error) {
 	if p == nil || len(p.ups) == 0 {
 		return nil, "", errors.New("上游池为空")
 	}
+	if seen[p] {
+		return nil, "", errors.New("备用上游池存在循环")
+	}
+	seen[p] = true
 	p.mu.RLock()
 	closed := p.closed
 	ups := p.ups
+	mode, fb := p.mode, p.fallback
 	p.mu.RUnlock()
+	if p.transport != nil {
+		p.transport.mu.RLock()
+		closed = closed || p.transport.closed
+		p.transport.mu.RUnlock()
+	}
 	if closed {
 		return nil, "", errors.New("上游池已关闭")
 	}
 
 	// 按配置的策略分发。备用池只在主池彻底失败后才启用，
 	// 而不是参与首选竞速 —— 它的用途是「主上游全挂」时的兜底。
-	resp, src, err := p.dispatch(ctx, ups, req)
-	if err == nil {
+	resp, src, err := p.dispatch(ctx, ups, req, mode)
+	if err == nil && resp != nil && resp.Rcode != dns.RcodeServerFailure {
 		return resp, src, nil
 	}
-	if fb := p.fallback; fb != nil {
-		if r2, s2, e2 := fb.ExchangeWithSource(ctx, req); e2 == nil {
+	if fb != nil {
+		if r2, s2, e2 := fb.exchangeWithSource(ctx, req, seen); e2 == nil && r2 != nil {
 			return r2, s2, nil
 		}
 	}
-	return nil, "", err
+	return resp, src, err
 }
 
 // dispatch 按 mode 选择具体策略。
-func (p *Pool) dispatch(ctx context.Context, ups []upstream.Upstream, req *dns.Msg) (*dns.Msg, string, error) {
+func (p *Pool) dispatch(ctx context.Context, ups []upstream.Upstream, req *dns.Msg, mode string) (*dns.Msg, string, error) {
 	// 单个上游：直接查，没有可竞速的对象。
 	if len(ups) == 1 {
 		resp, err := p.exchangeOneTracked(ctx, 0, ups[0], req)
 		return resp, ups[0].Address(), err
 	}
-	switch p.mode {
+	switch mode {
 	case "parallel":
 		return p.exchangeParallel(ctx, ups, req)
 	case "fastest":
@@ -297,6 +314,7 @@ func (p *Pool) exchangeHedge(ctx context.Context, ups []upstream.Upstream, req *
 	hedged := false
 
 	var lastErr error
+	var servfail *result
 	for {
 		select {
 		case <-ctx.Done():
@@ -317,9 +335,13 @@ func (p *Pool) exchangeHedge(ctx context.Context, ups []upstream.Upstream, req *
 					active--
 				}
 			}
-			if r.err == nil && r.resp != nil {
+			if r.err == nil && r.resp != nil && r.resp.Rcode != dns.RcodeServerFailure {
 				cancel() // 拿到结果立刻取消其余在途请求
 				return r.resp, r.src, nil
+			}
+			if r.err == nil && r.resp != nil && servfail == nil {
+				rr := r
+				servfail = &rr
 			}
 			if r.err != nil {
 				lastErr = r.err
@@ -333,6 +355,9 @@ func (p *Pool) exchangeHedge(ctx context.Context, ups []upstream.Upstream, req *
 				if launched < len(ups) {
 					launchRemaining()
 					continue
+				}
+				if servfail != nil {
+					return servfail.resp, servfail.src, nil
 				}
 				if lastErr == nil {
 					lastErr = errors.New("所有上游均失败")
@@ -416,6 +441,9 @@ func (p *Pool) Close() error {
 		return nil
 	}
 	p.closed = true
+	if p.transport != nil {
+		return nil // 连接只由 Cache 的 transport 池统一关闭。
+	}
 	var errs []error
 	for _, u := range p.ups {
 		if c, ok := u.(interface{ Close() error }); ok {
@@ -425,17 +453,22 @@ func (p *Pool) Close() error {
 	return errors.Join(errs...)
 }
 
-// Cache 按上游地址集合缓存 Pool，避免每个用户各建一套连接。
+// Cache 按上游地址集合缓存连接池，策略通过独立的 Pool 包装器隔离。
 type Cache struct {
 	mu    sync.Mutex
 	pools map[string]*Pool
 	// refs 记录每个池被多少个用户引用，用于热更新时安全回收。
-	refs map[string]int
+	refs   map[string]int
+	leases map[*Pool]int
+	closed bool
+	// generationBackup 使失败的 Registry.Build 可以恢复原有引用计数。
+	generationOpen   bool
+	generationBackup map[string]int
 }
 
 // NewCache 创建一个上游池缓存。
 func NewCache() *Cache {
-	return &Cache{pools: map[string]*Pool{}, refs: map[string]int{}}
+	return &Cache{pools: map[string]*Pool{}, refs: map[string]int{}, leases: map[*Pool]int{}}
 }
 
 // Get 取得（必要时创建）某组上游地址对应的池。
@@ -443,12 +476,13 @@ func (c *Cache) Get(addrs []string, bootstrap []string) (*Pool, error) {
 	// 池的 key 必须包含引导地址：同一组上游配不同引导是不同行为，
 	// 只按上游做 key 会让后配的引导被先建的池静默复用。
 	//
-	// 不把 mode 放进 key：mode 可以在不改上游地址的情况下单独变化，
-	// 那时应当就地更新已有池（保住 DoH 的 TLS 会话复用），
-	// 而不是重建一个新池把旧连接全丢掉。见 SetMode。
+	// mode/fallback 属于策略包装器，不影响这里缓存的连接。
 	key := strings.Join(normalizeAddrs(addrs), ",") + "|" + strings.Join(bootstrap, ",")
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if c.closed {
+		return nil, errors.New("上游池缓存已关闭")
+	}
 	if p, ok := c.pools[key]; ok {
 		c.refs[key]++
 		return p, nil
@@ -457,43 +491,137 @@ func (c *Cache) Get(addrs []string, bootstrap []string) (*Pool, error) {
 	if err != nil {
 		return nil, err
 	}
+	p.cacheKey = key
 	c.pools[key] = p
 	c.refs[key] = 1
 	return p, nil
 }
 
-// GetWithMode 与 Get 相同，额外套用上游选择策略与备用服务器。
-//
-// 备用池单独走一次 Get，这样它能被多个用户共享（引用计数在 Sweep 里
-// 统一回收），而不是每个用户各建一份。
+// GetWithMode 复用连接，但每次返回独立策略，避免用户/快照之间互相改配置。
 func (c *Cache) GetWithMode(addrs, fallback []string, mode string, bootstrap []string) (*Pool, error) {
-	p, err := c.Get(addrs, bootstrap)
+	transport, err := c.Get(addrs, bootstrap)
 	if err != nil {
 		return nil, err
 	}
-	p.SetMode(mode)
+	wrap := func(base *Pool) *Pool {
+		return &Pool{
+			addrs: base.addrs, ups: base.ups, scores: base.scores,
+			timeout: base.timeout, transport: base,
+		}
+	}
+	p := wrap(transport)
+	p.mode = mode
 	if len(fallback) > 0 {
 		// 备用池建失败不应让主池也不可用：主上游能用就还能解析。
 		if fb, ferr := c.Get(fallback, bootstrap); ferr == nil {
-			p.SetFallback(fb)
+			// 备用策略不继承其它用户在同一连接池上设置的配置。
+			p.fallback = wrap(fb)
 		}
-	} else {
-		p.SetFallback(nil)
 	}
 	return p, nil
+}
+
+// Retain 保留既有策略实际引用的连接（包括备用链），不按新配置重建 key。
+// 增量 Registry 复用旧运行时时，需要同时保留主池与境外池。
+func (c *Cache) Retain(p *Pool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for _, base := range c.referencedPools(p) {
+		c.refs[base.cacheKey]++
+	}
+}
+
+// RetainLease pins each transport reachable from these policies until the
+// matching ReleaseLease. Lease counts are independent of generation refs, so
+// a reload cannot erase protection for an in-flight request.
+func (c *Cache) RetainLease(pools ...*Pool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.closed {
+		return
+	}
+	for _, p := range c.referencedPools(pools...) {
+		c.leases[p]++
+	}
+}
+
+// LeasePools resolves policy wrappers to their unique Cache-owned transports.
+// Registry calls this while building a snapshot, never on the query path.
+func (c *Cache) LeasePools(pools ...*Pool) []*Pool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.referencedPools(pools...)
+}
+
+// ReleaseLease releases one snapshot's transport lease. Unreferenced retired
+// pools are closed immediately; active generation builds defer reclamation to
+// their commit/abort path.
+func (c *Cache) ReleaseLease(pools ...*Pool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for _, p := range c.referencedPools(pools...) {
+		if c.leases[p] > 1 {
+			c.leases[p]--
+		} else {
+			delete(c.leases, p)
+		}
+		if c.leases[p] == 0 && (c.closed || (!c.generationOpen && c.refs[p.cacheKey] == 0)) {
+			if c.pools[p.cacheKey] == p {
+				_ = p.Close()
+				delete(c.pools, p.cacheKey)
+				delete(c.refs, p.cacheKey)
+			}
+		}
+	}
+}
+
+// referencedPools returns unique Cache-owned transport pools reachable through
+// the supplied policies and their fallback chains. Caller holds c.mu.
+func (c *Cache) referencedPools(pools ...*Pool) []*Pool {
+	seenPolicies := make(map[*Pool]bool)
+	seenTransports := make(map[*Pool]bool)
+	var out []*Pool
+	var visit func(*Pool)
+	visit = func(p *Pool) {
+		if p == nil || seenPolicies[p] {
+			return
+		}
+		seenPolicies[p] = true
+		p.mu.RLock()
+		transport, fallback := p.transport, p.fallback
+		p.mu.RUnlock()
+		base := transport
+		if base == nil {
+			base = p
+		}
+		if base.cacheKey != "" && c.pools[base.cacheKey] == base && !seenTransports[base] {
+			seenTransports[base] = true
+			out = append(out, base)
+		}
+		visit(fallback)
+	}
+	for _, p := range pools {
+		visit(p)
+	}
+	return out
 }
 
 // Sweep 关闭不再被引用的池。
 //
 // 每次快照重载后调用：新快照已经把所有用户指到新池上，
-// 旧池的引用计数在本次重载的 Get 阶段被重新累计，未被累计到的即可安全关闭。
+// 仅回收新一代引用数和旧快照租约数都为零的连接。
 func (c *Cache) Sweep() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	c.sweepLocked()
+}
+
+func (c *Cache) sweepLocked() {
 	for key, p := range c.pools {
-		if c.refs[key] == 0 {
+		if c.refs[key] == 0 && c.leases[p] == 0 {
 			p.Close()
 			delete(c.pools, key)
+			delete(c.refs, key)
 		}
 	}
 }
@@ -502,20 +630,65 @@ func (c *Cache) Sweep() {
 func (c *Cache) BeginGeneration() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if c.generationOpen {
+		return
+	}
+	c.generationBackup = make(map[string]int, len(c.refs))
+	for k, v := range c.refs {
+		c.generationBackup[k] = v
+	}
+	c.generationOpen = true
 	for k := range c.refs {
 		c.refs[k] = 0
 	}
 }
 
-// Close 关闭全部池。
+// CommitGeneration makes the refs accumulated by a successful build current.
+func (c *Cache) CommitGeneration() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.generationOpen = false
+	c.generationBackup = nil
+	c.sweepLocked()
+}
+
+// AbortGeneration restores refs after a failed build and removes pools created
+// only by that failed generation.
+func (c *Cache) AbortGeneration() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if !c.generationOpen {
+		return
+	}
+	for key, p := range c.pools {
+		if _, existed := c.generationBackup[key]; !existed && c.leases[p] == 0 {
+			_ = p.Close()
+			delete(c.pools, key)
+			delete(c.refs, key)
+		}
+	}
+	c.refs = c.generationBackup
+	c.generationBackup = nil
+	c.generationOpen = false
+	c.sweepLocked()
+}
+
+// Close 拒绝新建池，并关闭没有租约的连接。仍有退休快照租约的连接
+// 在最后一次 ReleaseLease 时关闭；Registry 应先退休当前快照再调用它。
 func (c *Cache) Close() error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	c.closed = true
+	c.generationOpen = false
+	c.generationBackup = nil
 	var errs []error
-	for _, p := range c.pools {
+	for key, p := range c.pools {
+		if c.leases[p] > 0 {
+			continue
+		}
 		errs = append(errs, p.Close())
+		delete(c.pools, key)
 	}
-	c.pools = map[string]*Pool{}
 	c.refs = map[string]int{}
 	return errors.Join(errs...)
 }

@@ -35,7 +35,9 @@ ProtectControlGroups=true
 RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
 RestrictNamespaces=true
 LockPersonality=true
-ReadWritePaths=/opt/aegis/data
+# apid 的在线更新与配置写入使用同目录临时文件 + rename；只开放 data 会让
+# /opt/aegis 下的二进制与 config 临时文件无法原子替换。保留 strict，仅放开安装目录。
+ReadWritePaths=/opt/aegis
 LimitNOFILE=65535
 
 # apid 需要读 SQLite、写快照、拉订阅；规则多时内存占用高于 dnsd。

@@ -443,15 +443,53 @@ func (s *Store) Cleanup(ctx context.Context, retentionDays, logRetentionMin, max
 
 // === 令牌 ===
 
+// ErrRefreshTokenInvalid 表示 refresh token 不能被消费。
+//
+// 轮转必须在写事务内重新检查旧 token，调用方据此返回未授权；其它错误
+// （例如新 token 的唯一键冲突或数据库故障）必须保留为持久化错误。
+var ErrRefreshTokenInvalid = errors.New("refresh token 无效、已撤销、已过期或用户不匹配")
+
 // SaveRefreshToken 记录一个 refresh token 的 jti，用于支持撤销。
 func (s *Store) SaveRefreshToken(ctx context.Context, jti, uid string, expiresAt int64) error {
 	_, err := s.write.ExecContext(ctx,
-		`INSERT INTO refresh_tokens (jti, user_id, expires_at, revoked) VALUES (?,?,?,0)
-		 ON CONFLICT(jti) DO NOTHING`, jti, uid, expiresAt)
+		`INSERT INTO refresh_tokens (jti, user_id, expires_at, revoked) VALUES (?,?,?,0)`,
+		jti, uid, expiresAt)
 	if err != nil {
 		return fmt.Errorf("保存 refresh token 失败: %w", err)
 	}
 	return nil
+}
+
+// RotateRefreshToken 在一个事务内消费旧 token 并保存新 token。
+//
+// UPDATE 的条件同时约束 jti、用户、撤销状态和过期时间，并检查受影响行数；
+// 这样并发轮转同一个旧 token 时只有一个事务能消费成功。新 token 插入失败
+// 会让整个事务回滚，旧 token 保持可用，且唯一键冲突不会被吞掉。
+func (s *Store) RotateRefreshToken(ctx context.Context, oldJTI, newJTI, uid string, expiresAt int64) error {
+	now := time.Now().Unix()
+	return s.tx(ctx, func(tx *sql.Tx) error {
+		res, err := tx.ExecContext(ctx, `
+			UPDATE refresh_tokens
+			SET revoked = 1
+			WHERE jti = ? AND user_id = ? AND revoked = 0 AND expires_at > ?`,
+			oldJTI, uid, now)
+		if err != nil {
+			return fmt.Errorf("消费旧 refresh token 失败: %w", err)
+		}
+		n, err := res.RowsAffected()
+		if err != nil {
+			return fmt.Errorf("检查旧 refresh token 消费结果失败: %w", err)
+		}
+		if n != 1 {
+			return ErrRefreshTokenInvalid
+		}
+		if _, err := tx.ExecContext(ctx,
+			`INSERT INTO refresh_tokens (jti, user_id, expires_at, revoked) VALUES (?,?,?,0)`,
+			newJTI, uid, expiresAt); err != nil {
+			return fmt.Errorf("保存新 refresh token 失败: %w", err)
+		}
+		return nil
+	})
 }
 
 // IsRefreshTokenValid 判断 jti 是否仍然有效（存在、未撤销、未过期）。

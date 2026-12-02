@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -15,10 +16,15 @@ import (
 
 // Registry 保存全部用户的运行时配置，是 dnsd 的核心数据结构。
 //
-// 读路径完全无锁：查询先 Load() 拿到一个不可变快照指针，之后只读；
-// 热更新时构建全新快照再 Store()，旧快照交给 GC。
+// 查询通过 Acquire 短暂加锁登记快照租约，之后只读不可变配置；
+// 热更新时构建全新快照再发布，旧连接等旧快照的最后一个请求释放后回收。
 // 这是文档 3.3 的设计，也是「配置生效延迟 < 2s 且零停机」的实现基础。
 type Registry struct {
+	// lifecycle protects O(1) snapshot lease accounting and publication only.
+	// buildMu serializes expensive builds without blocking query acquisitions.
+	lifecycle sync.Mutex
+	buildMu   sync.Mutex
+	closed    bool // protected by buildMu
 	current   atomic.Pointer[registrySnapshot]
 	pools     *resolver.Cache
 	version   atomic.Int64
@@ -42,6 +48,11 @@ type registrySnapshot struct {
 	GfwSet *splitrule.Set
 	// users 是全部租户（含禁用的），供管理统计使用。
 	users []*UserRuntime
+	// leasePools 是构建时预计算的去重连接池集合；查询路径只改 active。
+	leasePools []*resolver.Pool
+	active     int // protected by Registry.lifecycle
+	retired    bool
+	leaseHeld  bool // 临时构建保护转为退休快照保护
 }
 
 // UserRuntime 是单个租户的运行时状态。
@@ -108,8 +119,56 @@ func NewRegistry(pools *resolver.Cache) *Registry {
 	return r
 }
 
-// Load 返回当前快照（无锁）。
+// Load 返回当前快照（无锁），用于诊断和只读观察。
+// 实际查询必须使用 Acquire，并在整个请求期间持有其 release。
 func (r *Registry) Load() *registrySnapshot { return r.current.Load() }
+
+// Acquire 返回当前快照及其上游池租约。调用方必须在整个查询生命周期
+// 持有该快照，并恰好调用一次 release（release 可重复调用）。
+//
+// 该锁与 Build 的发布/回收区间互斥，避免获取到旧快照后、租约尚未登记前，
+// Build 就 Sweep 并关闭旧连接。
+func (r *Registry) Acquire() (*registrySnapshot, func()) {
+	r.lifecycle.Lock()
+	snap := r.current.Load()
+	if snap != nil {
+		snap.active++
+	}
+	r.lifecycle.Unlock()
+
+	var once sync.Once
+	return snap, func() {
+		once.Do(func() {
+			var retiredPools []*resolver.Pool
+			r.lifecycle.Lock()
+			if snap != nil {
+				snap.active--
+				if snap.retired && snap.active == 0 && snap.leaseHeld {
+					snap.leaseHeld = false
+					retiredPools = snap.leasePools
+				}
+			}
+			r.lifecycle.Unlock()
+			if retiredPools != nil {
+				r.pools.ReleaseLease(retiredPools...)
+			}
+		})
+	}
+}
+
+func snapshotPools(snap *registrySnapshot) []*resolver.Pool {
+	if snap == nil {
+		return nil
+	}
+	pools := make([]*resolver.Pool, 0, len(snap.users)*2+2)
+	for _, user := range snap.users {
+		pools = append(pools, user.Pool, user.PoolOverseas)
+	}
+	if snap.fallback != nil {
+		pools = append(pools, snap.fallback.Pool, snap.fallback.PoolOverseas)
+	}
+	return pools
+}
 
 // Domain 返回**生效的**主域名（来自数据库设置），不是 config.yaml 里那个兜底值。
 //
@@ -207,6 +266,12 @@ func (s *registrySnapshot) LookupIP(ip net.IP) *UserRuntime {
 // 对象与其 RuleSet 指针 —— 这是「增量重建」的全部意义：
 // 一个用户改一条规则，不该让另外几百个用户的十万条规则重新建 Trie。
 func (r *Registry) Build(snap *model.Snapshot) error {
+	r.buildMu.Lock()
+	defer r.buildMu.Unlock()
+	if r.closed {
+		return fmt.Errorf("Registry 已关闭")
+	}
+
 	start := time.Now()
 
 	if snap.Schema > model.SnapshotSchema {
@@ -216,10 +281,27 @@ func (r *Registry) Build(snap *model.Snapshot) error {
 		return nil // 已经是最新，重复加载直接跳过
 	}
 
+	// Pin the current snapshot before resetting generation refs. Queries keep
+	// acquiring it during the build; at publication this pin either transfers to
+	// in-flight readers or is released immediately.
+	prev := r.current.Load()
+	r.pools.RetainLease(prev.leasePools...)
+	buildLeaseHeld := true
+	defer func() {
+		if buildLeaseHeld {
+			r.pools.ReleaseLease(prev.leasePools...)
+		}
+	}()
+
 	// 让上游池引用计数归零，构建完成后 Sweep 掉无人引用的旧池。
 	r.pools.BeginGeneration()
+	generationCommitted := false
+	defer func() {
+		if !generationCommitted {
+			r.pools.AbortGeneration()
+		}
+	}()
 
-	prev := r.current.Load()
 	changed := map[string]bool{}
 	for _, u := range snap.ChangedUsers {
 		changed[u] = true
@@ -259,12 +341,10 @@ func (r *Registry) Build(snap *model.Snapshot) error {
 				newSnap.byClientID[cid] = old
 				newSnap.byUserID[us.UserID] = old
 				newSnap.users = append(newSnap.users, old)
-				if old.Pool != nil {
-					// 让池继续被引用，Sweep 不会关掉它。
-					if _, err := r.pools.Get(upstreamsFor(old.Upstreams, snap.Defaults), snap.Defaults.BootstrapDNS); err == nil {
-						// 引用计数已累加，忽略返回值。
-					}
-				}
+				// 保留旧运行时实际引用的连接，含备用链与境外池；
+				// 新默认配置未必与旧策略相同，不能按新地址重新 Get。
+				r.pools.Retain(old.Pool)
+				r.pools.Retain(old.PoolOverseas)
 				for _, c := range us.IPs {
 					_ = newSnap.byIP.Add(c, us.UserID, cid)
 				}
@@ -344,18 +424,64 @@ func (r *Registry) Build(snap *model.Snapshot) error {
 	}
 	fallback.Rules.Store(fallbackRules)
 	newSnap.fallback = fallback
+	newSnap.leasePools = r.pools.LeasePools(snapshotPools(newSnap)...)
 
-	// 原子替换：此前的查询仍用旧快照，切换无停机。
+	// Publish and retire under the same short lock used by Acquire. The old
+	// snapshot's build pin now protects only the readers that already hold it.
+	r.lifecycle.Lock()
 	r.current.Store(newSnap)
 	r.version.Store(snap.Version)
+	prev.retired = true
+	prev.leaseHeld = true
+	releasePrev := prev.active == 0
+	if releasePrev {
+		prev.leaseHeld = false
+	}
+	r.lifecycle.Unlock()
+	if releasePrev {
+		r.pools.ReleaseLease(prev.leasePools...)
+	}
+	buildLeaseHeld = false
 
-	// 回收不再被引用的上游池。
+	// 回收不再被当前快照或在途请求租约引用的上游池。
 	r.pools.Sweep()
+	r.pools.CommitGeneration()
+	generationCommitted = true
 
 	r.reloads.Add(1)
 	r.buildMS.Store(time.Since(start).Milliseconds())
 	r.lastBuild.Store(time.Now().Unix())
 	return nil
+}
+
+// Close stops publication and retires the current snapshot. Active queries
+// retain their transports until release; the cache rejects subsequent builds.
+func (r *Registry) Close() error {
+	r.buildMu.Lock()
+	defer r.buildMu.Unlock()
+	if r.closed {
+		return nil
+	}
+	r.closed = true
+	prev := r.current.Load()
+	r.pools.RetainLease(prev.leasePools...)
+	r.lifecycle.Lock()
+	prev.retired = true
+	prev.leaseHeld = true
+	releasePrev := prev.active == 0
+	if releasePrev {
+		prev.leaseHeld = false
+	}
+	r.current.Store(&registrySnapshot{
+		byClientID: map[string]*UserRuntime{},
+		byIP:       newCIDRIndex(),
+		fallback:   &UserRuntime{},
+	})
+	r.lifecycle.Unlock()
+	if releasePrev {
+		r.pools.ReleaseLease(prev.leasePools...)
+	}
+	return r.pools.Close()
 }
 
 // upstreamsFor 决定某用户实际使用的上游地址列表。

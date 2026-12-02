@@ -159,7 +159,7 @@ func main() {
 		flushOnce(flushCtx, storeHandle, collector, newFlushScheduler(defaultFlushBufferRows), log)
 		flushCancel()
 	}
-	pools.Close()
+	registry.Close()
 	log.Info("aegis-dnsd 已退出")
 }
 

@@ -350,6 +350,11 @@ func alignOPT(extra []dns.RR, req *dns.Msg) []dns.RR {
 }
 
 func decTTL(rr dns.RR, elapsed uint32) {
+	// OPT stores the extended RCODE, EDNS version and flags in this field,
+	// not a record lifetime. Aging it corrupts DO and other protocol bits.
+	if rr.Header().Rrtype == dns.TypeOPT {
+		return
+	}
 	h := rr.Header()
 	if h.Ttl > elapsed {
 		h.Ttl -= elapsed

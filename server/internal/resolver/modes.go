@@ -188,16 +188,25 @@ func (p *Pool) exchangeLoadBalance(ctx context.Context, ups []upstream.Upstream,
 	}
 	start := p.rr.Add(1) - 1
 	var lastErr error
+	var servfail *exchangeResult
 	// 轮到的那个失败时顺延，保证「轮询」不等于「不重试」。
 	for k := uint64(0); k < n; k++ {
 		i := (start + k) % n
 		resp, err := p.exchangeOneTracked(ctx, int(i), ups[i], req)
 		if err == nil && resp != nil {
-			return resp, ups[i].Address(), nil
+			if resp.Rcode != dns.RcodeServerFailure {
+				return resp, ups[i].Address(), nil
+			}
+			if servfail == nil {
+				servfail = &exchangeResult{resp: resp, src: ups[i].Address()}
+			}
 		}
 		if err != nil {
 			lastErr = err
 		}
+	}
+	if servfail != nil {
+		return servfail.resp, servfail.src, nil
 	}
 	if lastErr == nil {
 		lastErr = errors.New("所有上游均未应答")

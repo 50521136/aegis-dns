@@ -1,6 +1,7 @@
 package api
 
 import (
+	"errors"
 	"net/http"
 	"strings"
 	"time"
@@ -200,7 +201,8 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := s.store.SaveRefreshToken(r.Context(), tokenJTI(s, pair.RefreshToken), user.ID, auth.RefreshExpiry().Unix()); err != nil {
-		s.log.Warn("保存 refresh token 失败", "err", err)
+		writeStoreError(w, err, "")
+		return
 	}
 
 	writeJSON(w, http.StatusCreated, authResponse{
@@ -275,7 +277,8 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := s.store.SaveRefreshToken(r.Context(), tokenJTI(s, pair.RefreshToken), user.ID, auth.RefreshExpiry().Unix()); err != nil {
-		s.log.Warn("保存 refresh token 失败", "err", err)
+		writeStoreError(w, err, "")
+		return
 	}
 
 	loginTiers, _ := s.store.TierMap(r.Context())
@@ -329,13 +332,13 @@ func (s *Server) handleRefresh(w http.ResponseWriter, r *http.Request) {
 		writeStoreError(w, err, "")
 		return
 	}
-	// 旧令牌作废 + 新令牌入库，两步必须都做：
-	// 只发新的不撤旧的，等于把 30 天有效期无限延长。
-	if err := s.store.RevokeRefreshToken(r.Context(), claims.ID); err != nil {
-		s.log.Warn("撤销旧 refresh token 失败", "err", err)
-	}
-	if err := s.store.SaveRefreshToken(r.Context(), tokenJTI(s, pair.RefreshToken), user.ID, auth.RefreshExpiry().Unix()); err != nil {
-		s.log.Warn("保存 refresh token 失败", "err", err)
+	if err := s.store.RotateRefreshToken(r.Context(), claims.ID, tokenJTI(s, pair.RefreshToken), user.ID, auth.RefreshExpiry().Unix()); err != nil {
+		if errors.Is(err, store.ErrRefreshTokenInvalid) {
+			writeError(w, http.StatusUnauthorized, CodeUnauthorized, "刷新令牌已失效，请重新登录", nil)
+			return
+		}
+		writeStoreError(w, err, "")
+		return
 	}
 
 	writeJSON(w, http.StatusOK, pair)

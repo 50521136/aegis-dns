@@ -108,9 +108,10 @@ sudo bash install.sh \
 
 脚本做的事：
 
-1. 识别架构，从 GitHub Releases 下载两个二进制（**带 5 次重试** —— 国内网络下
-   GitHub 下载经常间歇性失败）
-2. 装到 `/opt/aegis/aegis-dnsd` 与 `/opt/aegis/aegis-apid`
+1. 先下载 Release 的 `checksums.txt`，再下载两个二进制压缩包；严格校验两份记录的 SHA-256，
+   清单提供文件大小时也严格校验大小。清单或任一组件记录缺失、大小或哈希不匹配时立即中止，
+   不会先解压、执行二进制或停止现有服务
+2. 安装到 `/opt/aegis/aegis-dnsd` 与 `/opt/aegis/aegis-apid`；升级前备份安装器会改写的文件，二进制用同目录临时文件原子替换，失败时恢复备份及各服务原有的运行、开机启用状态；只有完整恢复后才启动原先运行的旧服务
 3. 生成 `JWT_SECRET` 与随机管理员密码，写入 `/opt/aegis/.env`（权限 600）
 4. 生成 `config.yaml`（带 `--cert/--key` 时自动校验 SAN 是否覆盖 `*.domain`）
 5. **处理 53 端口占用**：写 `/etc/systemd/resolved.conf.d/99-aegis.conf`
@@ -118,6 +119,17 @@ sudo bash install.sh \
 6. 注册并 enable `aegis-dnsd` / `aegis-apid`
 7. 放行 ufw 的 53/853/443/8443
 8. 启动并打印面板地址与管理员密码
+
+### 离线输入与校验边界
+
+`--from-dir` 兼容本地压缩包和裸 `aegis-dnsd` / `aegis-apid`。这些文件按调用者提供的**本地信任输入**处理，
+不会访问或要求官方 Release 校验清单；请只从可信构建机或可信介质拷贝。`deploy/build-offline.sh` 生成的离线包
+可照旧解包后将包含两个二进制的目录传给 `--from-dir`。
+
+`aegis-apid.service` 保留 `ProtectSystem=strict`。其 `ReadWritePaths=/opt/aegis` 是为了允许 apid 在安装目录内
+创建二进制替换临时文件并原子 rename，以及写入同目录的 config 临时文件；仅开放 `/opt/aegis/data` 不允许这些
+目录级原子替换操作。这也允许 apid 修改同目录的 `.env`、运维脚本及其他文件，是当前平铺布局下的权限权衡，
+并非文件级最小授权；应限制管理面板入口并保护管理员凭据。
 
 ### 手动安装
 

@@ -34,6 +34,7 @@ KEY=""
 ADMIN_USER="admin"
 CONFIGURE_UFW=1
 FROM_DIR=""
+SYSTEMD_UNIT_DIR="${SYSTEMD_UNIT_DIR:-/etc/systemd/system}"
 
 RED=$'\033[31m'; GREEN=$'\033[32m'; YELLOW=$'\033[33m'; BLUE=$'\033[34m'; DIM=$'\033[2m'; NC=$'\033[0m'
 info()  { echo "${BLUE}[*]${NC} $*"; }
@@ -127,89 +128,225 @@ download() {
 }
 
 BASE="https://github.com/${REPO}/releases/download/${VERSION}"
-WORK=$(mktemp -d /tmp/aegis-install-XXXXXX)
-trap 'rm -rf "$WORK"' EXIT
+WORK=$(mktemp -d "${TMPDIR:-/tmp}/aegis-install-XXXXXX")
+IS_UPGRADE=0
+DEPLOYMENT_STARTED=0
+SERVICES_STOPPED=0
+UNIT_FILES_TOUCHED=0
+RESOLVED_FILES_TOUCHED=0
+declare -A BIN_SRC ARCHIVE_PATH BACKUP_EXISTS BACKUP_FILE SERVICE_WAS_ACTIVE SERVICE_WAS_ENABLED
+declare -a BACKUP_PATHS=()
 
-# --- 先把两个压缩包都下载并解压完，再动服务 ---
-#
-# 顺序很关键：如果先停服务再下载，一旦下载失败（国内网络访问 GitHub 很常见），
-# 服务就停在那里没人拉起来 —— 一次「升级失败」变成一次「线上中断」。
-# 所以下载、解压、校验全部成功之后，才允许停服务。
-declare -A BIN_SRC
+backup_path() {
+  local path="$1" backup="${WORK}/backup-${#BACKUP_PATHS[@]}"
+  [[ -n "${BACKUP_EXISTS[$path]+present}" ]] && return 0
+  BACKUP_PATHS+=("$path")
+  if [[ -e "$path" || -L "$path" ]]; then
+    cp -a -- "$path" "$backup" || die "备份 ${path} 失败"
+    BACKUP_EXISTS[$path]=1
+    BACKUP_FILE[$path]="$backup"
+  else
+    BACKUP_EXISTS[$path]=0
+  fi
+}
+
+cleanup_install() {
+  local status=$? restore_ok=1 path restore comp
+  trap - EXIT
+  if (( status != 0 && DEPLOYMENT_STARTED )) && command -v systemctl >/dev/null 2>&1; then
+    # A failed restart can partially start units, including on a fresh install.
+    systemctl stop aegis-dnsd aegis-apid >/dev/null 2>&1 || true
+  fi
+  if (( status != 0 && DEPLOYMENT_STARTED )); then
+    for path in "${BACKUP_PATHS[@]}"; do
+      restore="${path}.aegis-restore.$$"
+      if [[ "${BACKUP_EXISTS[$path]}" == 1 ]]; then
+        if cp -a -- "${BACKUP_FILE[$path]}" "$restore" && mv -f -- "$restore" "$path"; then
+          :
+        else
+          restore_ok=0
+          err "恢复旧文件失败：${path}"
+        fi
+      elif ! rm -f -- "$path"; then
+        restore_ok=0
+        err "清理本次新建文件失败：${path}"
+      fi
+      rm -f -- "$restore"
+    done
+    for comp in dnsd apid; do
+      rm -f -- "${INSTALL_DIR}/.aegis-${comp}.new.$$"
+    done
+    if (( UNIT_FILES_TOUCHED )); then
+      systemctl daemon-reload || restore_ok=0
+    fi
+    if (( RESOLVED_FILES_TOUCHED )); then
+      systemctl restart systemd-resolved || restore_ok=0
+    fi
+    if command -v systemctl >/dev/null 2>&1; then
+      if (( IS_UPGRADE )); then
+        for comp in dnsd apid; do
+          if [[ "${SERVICE_WAS_ENABLED[$comp]:-0}" == 1 ]]; then
+            systemctl enable "aegis-${comp}" >/dev/null 2>&1 || restore_ok=0
+          else
+            systemctl disable "aegis-${comp}" >/dev/null 2>&1 || restore_ok=0
+          fi
+        done
+      else
+        # A failed first install must not leave enablement links behind.
+        systemctl disable aegis-dnsd aegis-apid >/dev/null 2>&1 || true
+      fi
+    fi
+  fi
+  rm -rf -- "$WORK"
+  if (( status != 0 && IS_UPGRADE && restore_ok )); then
+    for comp in dnsd apid; do
+      if [[ "${SERVICE_WAS_ACTIVE[$comp]:-0}" == 1 ]]; then
+        systemctl start "aegis-${comp}" >/dev/null 2>&1 || true
+      fi
+    done
+  elif (( status != 0 && IS_UPGRADE && !restore_ok )); then
+    err "旧文件未能全部恢复，未自动启动服务"
+  fi
+  exit "$status"
+}
+trap cleanup_install EXIT
+
+verify_release_asset() {
+  local asset="$1" archive="$2" count=0 want="" want_size=""
+  local line hash filename size got actual_size
+  local -a fields
+
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    read -r -a fields <<<"$line"
+    ((${#fields[@]} >= 2)) || continue
+    hash="${fields[0]}"
+    size=""
+    if ((${#fields[@]} == 2)); then
+      filename="${fields[1]}"
+    elif ((${#fields[@]} == 3)); then
+      if [[ "${fields[1]##*/}" == "$asset" ]]; then
+        filename="${fields[1]}"
+        size="${fields[2]}"
+      else
+        size="${fields[1]}"
+        filename="${fields[2]}"
+      fi
+    else
+      continue
+    fi
+    filename="${filename#\*}"
+    filename="${filename##*/}"
+    [[ "$filename" == "$asset" ]] || continue
+
+    count=$((count + 1))
+    [[ "$hash" =~ ^[[:xdigit:]]{64}$ ]] || die "checksums.txt 中 ${asset} 的 SHA-256 格式无效"
+    if [[ -n "$size" ]]; then
+      [[ "$size" =~ ^[0-9]+$ ]] || die "checksums.txt 中 ${asset} 的文件大小格式无效"
+      want_size="$size"
+    fi
+    want="${hash,,}"
+  done <"${WORK}/checksums.txt"
+
+  [[ $count -eq 1 ]] || die "checksums.txt 中缺少 ${asset} 的唯一有效记录"
+  if [[ -n "$want_size" ]]; then
+    actual_size=$(wc -c <"$archive" | tr -d '[:space:]')
+    [[ "$actual_size" == "$want_size" ]] || die "${asset} 文件大小不匹配：期望 ${want_size} 字节，实际 ${actual_size} 字节"
+  fi
+  got=$(sha256sum "$archive" | awk '{print $1}')
+  [[ "${want}" == "${got,,}" ]] || die "${asset} SHA-256 校验不匹配，已中止安装"
+  ok "${asset} 的大小与 SHA-256 校验通过"
+}
+
+# Release checksum 必须在解压或执行任何下载二进制之前取得。
+if [[ -z "$FROM_DIR" ]]; then
+  info "先下载 Release 校验清单"
+  download checksums.txt "${BASE}/checksums.txt" "${WORK}/checksums.txt" \
+    || die "下载 checksums.txt 失败，已中止安装"
+else
+  info "离线模式：--from-dir 内容作为本地信任输入，不下载或要求官方 Release 校验清单"
+fi
+
+# 下载 / 复制所有输入，之后先完整验证，再解压。
 for comp in dnsd apid; do
   asset="aegis-${comp}-${VER_NUM}-${PLATFORM}.tar.gz"
   if [[ -n "$FROM_DIR" ]]; then
-    # 离线模式：直接从本地目录取，适用于服务器拉不动 GitHub 的场景。
     if [[ -f "${FROM_DIR}/${asset}" ]]; then
       cp -f "${FROM_DIR}/${asset}" "${WORK}/${asset}" || die "复制 ${asset} 失败"
-      info "使用本地压缩包 ${asset}"
+      ARCHIVE_PATH[$comp]="${WORK}/${asset}"
+      info "使用本地压缩包 ${asset}（本地信任输入）"
+    elif [[ -f "${FROM_DIR}/aegis-${comp}" ]]; then
+      BIN_SRC[$comp]="${FROM_DIR}/aegis-${comp}"
+      info "使用本地二进制 ${FROM_DIR}/aegis-${comp}（本地信任输入）"
     else
-      # 兼容只传了裸二进制的情况。
-      if [[ -f "${FROM_DIR}/aegis-${comp}" ]]; then
-        BIN_SRC[$comp]="${FROM_DIR}/aegis-${comp}"
-        info "使用本地二进制 ${FROM_DIR}/aegis-${comp}"
-        continue
-      fi
       die "在 ${FROM_DIR} 里找不到 ${asset}，也找不到裸二进制 aegis-${comp}"
     fi
   else
     info "下载 ${asset}"
     download "$asset" "${BASE}/${asset}" "${WORK}/${asset}" || die "下载 ${asset} 失败"
+    ARCHIVE_PATH[$comp]="${WORK}/${asset}"
   fi
+done
 
-  # 解压到独立目录再取二进制。
-  # 不要用 `find /tmp -newer <tar.gz>` 找解压结果：tar 保留的是打包时的
-  # 文件 mtime，而刚下载的 tar.gz 的 mtime 是「现在」，所以 -newer 永远不成立，
-  # 这条路径必然走到 fallback —— 一个只在特定 tar 版本下才暴露的坑。
+if [[ -z "$FROM_DIR" ]]; then
+  for comp in dnsd apid; do
+    asset="aegis-${comp}-${VER_NUM}-${PLATFORM}.tar.gz"
+    verify_release_asset "$asset" "${ARCHIVE_PATH[$comp]}"
+  done
+fi
+
+for comp in dnsd apid; do
+  [[ -n "${ARCHIVE_PATH[$comp]:-}" ]] || continue
+  asset="aegis-${comp}-${VER_NUM}-${PLATFORM}.tar.gz"
   mkdir -p "${WORK}/${comp}"
-  tar xzf "${WORK}/${asset}" -C "${WORK}/${comp}" || die "解压 ${asset} 失败"
+  tar xzf "${ARCHIVE_PATH[$comp]}" -C "${WORK}/${comp}" || die "解压 ${asset} 失败"
   found=$(find "${WORK}/${comp}" -type f -name "aegis-${comp}" -print -quit)
   [[ -n "$found" ]] || die "压缩包 ${asset} 里没有找到 aegis-${comp}"
   BIN_SRC[$comp]="$found"
 done
 
-# --- 到这里两个二进制都已就绪，才停服务 ---
-#
-# 必须停：Linux 上覆盖一个正在运行的二进制的写入会返回 ETXTBSY
-# （Text file busy），`install` 直接失败。首次安装时服务还不存在，
-# 所以这个坑只在「升级」路径上出现 —— 也就是最容易被跳过的路径。
-#
-# 万一安装过程中脚本异常退出，兜底把服务拉起来，避免留下「停着没人管」的状态。
-IS_UPGRADE=0
-if [[ -f "${INSTALL_DIR}/aegis-dnsd" ]]; then
-  IS_UPGRADE=1
+# --- 所有输入已验证并解压；先备份所有稍后可能修改的文件 ---
+[[ -f "${INSTALL_DIR}/aegis-dnsd" ]] && IS_UPGRADE=1
+for comp in dnsd apid; do
+  backup_path "${INSTALL_DIR}/aegis-${comp}"
+done
+backup_path "${INSTALL_DIR}/.env"
+backup_path "${INSTALL_DIR}/config.yaml"
+for f in selfcheck.sh dnsprobe.py verify-deployed.sh; do
+  backup_path "${INSTALL_DIR}/${f}"
+done
+if [[ -n "$CERT" && -n "$KEY" ]]; then
+  backup_path "${INSTALL_DIR}/data/certs/fullchain.pem"
+  backup_path "${INSTALL_DIR}/data/certs/privkey.pem"
+fi
+if command -v systemctl >/dev/null 2>&1; then
+  backup_path "${SYSTEMD_UNIT_DIR}/aegis-dnsd.service"
+  backup_path "${SYSTEMD_UNIT_DIR}/aegis-apid.service"
+fi
+DEPLOYMENT_STARTED=1
+
+if (( IS_UPGRADE )); then
   if command -v systemctl >/dev/null 2>&1; then
+    for comp in dnsd apid; do
+      SERVICE_WAS_ACTIVE[$comp]=0
+      SERVICE_WAS_ENABLED[$comp]=0
+      systemctl is-active --quiet "aegis-${comp}" && SERVICE_WAS_ACTIVE[$comp]=1 || true
+      systemctl is-enabled --quiet "aegis-${comp}" && SERVICE_WAS_ENABLED[$comp]=1 || true
+    done
     info "检测到已有安装，停止服务以便替换二进制"
-    systemctl stop aegis-dnsd aegis-apid 2>/dev/null || true
-    trap 'rm -rf "$WORK"; systemctl start aegis-dnsd aegis-apid >/dev/null 2>&1 || true' EXIT
+    # 标记在 stop 前：systemctl 失败时也可能已经停止其中一个服务。
+    SERVICES_STOPPED=1
+    systemctl stop aegis-dnsd aegis-apid 2>/dev/null || die "停止现有服务失败，未替换二进制"
     ok "服务已停止（升级模式）"
   fi
 fi
 
 for comp in dnsd apid; do
-  install -m755 "${BIN_SRC[$comp]}" "${INSTALL_DIR}/aegis-${comp}" || die "安装 aegis-${comp} 失败"
-  ok "aegis-${comp} 已安装（$("${INSTALL_DIR}/aegis-${comp}" -version 2>&1 | head -1)）"
+  dest="${INSTALL_DIR}/aegis-${comp}"
+  stage="${INSTALL_DIR}/.aegis-${comp}.new.$$"
+  install -m755 "${BIN_SRC[$comp]}" "$stage" || die "暂存 aegis-${comp} 失败"
+  mv -f -- "$stage" "$dest" || die "原子替换 aegis-${comp} 失败"
+  ok "aegis-${comp} 已安装（$("${dest}" -version 2>&1 | head -1)）"
 done
-
-# --- 校验和 ---
-if download checksums.txt "${BASE}/checksums.txt" "${WORK}/checksums.txt" 2>/dev/null; then
-  info "校验下载完整性（对比 Release 的 checksums.txt）..."
-  okcount=0
-  for comp in dnsd apid; do
-    asset="aegis-${comp}-${VER_NUM}-${PLATFORM}.tar.gz"
-    want=$(grep -E "[[:space:]]\*?${asset}$" "${WORK}/checksums.txt" | awk '{print $1}' | head -1)
-    [[ -n "$want" ]] || continue
-    got=$(sha256sum "${WORK}/${asset}" | awk '{print $1}')
-    if [[ "$want" == "$got" ]]; then
-      ok "aegis-${comp} 的压缩包 SHA-256 校验通过"
-      okcount=$((okcount+1))
-    else
-      err "aegis-${comp} 校验和不匹配！期望 $want 实际 $got"
-      die "下载内容与发布清单不符，已中止安装"
-    fi
-  done
-  [[ $okcount -gt 0 ]] || warn "checksums.txt 里没有当前平台的记录，跳过校验"
-fi
 
 # --- 证书 ---
 if [[ -n "$CERT" && -n "$KEY" ]]; then
@@ -343,6 +480,10 @@ if command -v systemctl >/dev/null 2>&1; then
     #
     # 同一文件内后出现的同名键会覆盖先出现的，所以在文件末尾追加一个
     # 只含该键的 [Resolve] 段即可，不必改写原有内容。
+    backup_path /etc/systemd/resolved.conf
+    backup_path /etc/systemd/resolved.conf.d/99-aegis.conf
+    backup_path /etc/resolv.conf
+    RESOLVED_FILES_TOUCHED=1
     cp -a /etc/systemd/resolved.conf "/etc/systemd/resolved.conf.bak-$(date +%Y%m%d-%H%M%S)"
     if ! grep -qE '^[[:space:]]*DNSStubListener[[:space:]]*=' /etc/systemd/resolved.conf; then
       printf '\n# 由 aegis-dns 安装脚本追加：把 53 端口让给 dnsd\n[Resolve]\nDNSStubListener=no\n' \
@@ -410,12 +551,13 @@ done
 
 # --- systemd ---
 if command -v systemctl >/dev/null 2>&1; then
+  UNIT_FILES_TOUCHED=1
   if [[ -n "$SCRIPT_DIR" && -f "${SCRIPT_DIR}/aegis-dnsd.service" ]]; then
-    cp -f "${SCRIPT_DIR}/aegis-dnsd.service" "${SCRIPT_DIR}/aegis-apid.service" /etc/systemd/system/
+    cp -f "${SCRIPT_DIR}/aegis-dnsd.service" "${SCRIPT_DIR}/aegis-apid.service" "${SYSTEMD_UNIT_DIR}/"
   else
     # 单文件运行（curl | bash）时从仓库取。
     for u in aegis-dnsd aegis-apid; do
-      curl -fsSL --max-time 60 -o "/etc/systemd/system/${u}.service" \
+      curl -fsSL --max-time 60 -o "${SYSTEMD_UNIT_DIR}/${u}.service" \
         "https://raw.githubusercontent.com/${REPO}/${VERSION}/deploy/${u}.service" \
         || warn "下载 ${u}.service 失败，请手动放置"
     done
