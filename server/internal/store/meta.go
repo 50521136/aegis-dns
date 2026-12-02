@@ -182,6 +182,9 @@ func (s *Store) GetSettings(ctx context.Context) (*model.GlobalSettings, error) 
 	if v, ok := kv["proxy_enabled"]; ok {
 		set.ProxyEnabled = v == "1" || strings.EqualFold(v, "true")
 	}
+	if v, ok := kv["release_asset_prefix"]; ok {
+		set.ReleaseAssetPrefix = v
+	}
 	// AI 诊断配置。空串合法（例如清掉密钥），所以用 if v, ok 而非 if v != ""。
 	if v, ok := kv["ai_enabled"]; ok {
 		set.AIEnabled = v == "1" || strings.EqualFold(v, "true")
@@ -441,6 +444,7 @@ func (s *Store) SaveSettings(ctx context.Context, set *model.GlobalSettings) err
 		"bootstrap_dns":           strings.Join(set.BootstrapDNS, ","),
 		"proxy_url":               set.ProxyURL,
 		"proxy_enabled":           boolStr(set.ProxyEnabled),
+		"release_asset_prefix":    set.ReleaseAssetPrefix,
 		"blocking_mode":           set.BlockingMode,
 		"custom_ip":               set.CustomIP,
 		"fallback_policy":         set.FallbackPolicy,

@@ -416,6 +416,8 @@ export interface AdminSettings {
   /** 出口代理（http/https/socks5），给在线更新与订阅拉取用 */
   proxy_url: string
   proxy_enabled: boolean
+  /** GitHub Release 资产加速 URL 前缀；与出口代理分离 */
+  release_asset_prefix: string
   blocking_mode: 'nxdomain' | 'null_ip' | 'refused' | 'custom_ip'
   custom_ip: string
   fallback_policy: 'passthrough' | 'refused' | 'blocklist_only'

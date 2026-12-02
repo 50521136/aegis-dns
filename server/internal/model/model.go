@@ -468,20 +468,22 @@ type GlobalSettings struct {
 	BootstrapDNS []string `json:"bootstrap_dns"`
 	// ProxyURL 是出口代理（http/https/socks5），给在线更新与订阅拉取用。
 	// 空表示不走代理。
-	ProxyURL       string `json:"proxy_url"`
-	ProxyEnabled   bool   `json:"proxy_enabled"`
-	BlockingMode   string `json:"blocking_mode"`
-	CustomIP       string `json:"custom_ip"`
-	FallbackPolicy string `json:"fallback_policy"`
-	CacheSize      int    `json:"cache_size"`
-	CacheMinTTL    int    `json:"cache_min_ttl"`
-	CacheMaxTTL    int    `json:"cache_max_ttl"`
-	RateLimitQPS   int    `json:"rate_limit_qps"`
-	MaxInflight    int    `json:"max_inflight"`
-	QueryTimeoutMS int    `json:"query_timeout_ms"`
-	QueryLogSize   int    `json:"query_log_size"`
-	EnableQueryLog bool   `json:"enable_query_log"`
-	SubIntervalH   int    `json:"sub_interval_hours"`
+	ProxyURL     string `json:"proxy_url"`
+	ProxyEnabled bool   `json:"proxy_enabled"`
+	// ReleaseAssetPrefix wraps only GitHub release asset URLs, independently of ProxyURL.
+	ReleaseAssetPrefix string `json:"release_asset_prefix"`
+	BlockingMode       string `json:"blocking_mode"`
+	CustomIP           string `json:"custom_ip"`
+	FallbackPolicy     string `json:"fallback_policy"`
+	CacheSize          int    `json:"cache_size"`
+	CacheMinTTL        int    `json:"cache_min_ttl"`
+	CacheMaxTTL        int    `json:"cache_max_ttl"`
+	RateLimitQPS       int    `json:"rate_limit_qps"`
+	MaxInflight        int    `json:"max_inflight"`
+	QueryTimeoutMS     int    `json:"query_timeout_ms"`
+	QueryLogSize       int    `json:"query_log_size"`
+	EnableQueryLog     bool   `json:"enable_query_log"`
+	SubIntervalH       int    `json:"sub_interval_hours"`
 	// SubRefreshHour / SubRefreshMinute 是每日刷新时刻（北京时间）。
 	//
 	// 原来是「启动后 +24h」，apid 每次重启都会让刷新时间漂移到任意时刻。

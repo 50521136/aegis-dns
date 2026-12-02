@@ -369,6 +369,12 @@ curl -s -X POST -H "Authorization: Bearer <admin-token>" \
 
 更新会**强制校验 SHA-256**，不匹配立即中止。旧二进制备份为 `*.bak` 可手动回滚：
 
+管理员可在「常规设置 → 在线更新与代理」中单独配置 GitHub 文件加速前缀。它与 HTTP/SOCKS
+出口代理不同，只拼接到真实 GitHub Release 文件下载地址；留空使用内置镜像。自定义源
+超时或失败会在有界的单源预算后继续尝试内置镜像和 GitHub 直连。地址必须是无凭据、无
+query/fragment 的 HTTP/HTTPS 绝对 URL，保存时规范化为末尾 `/`；下载仍强制 SHA-256，
+且不会把 `GITHUB_TOKEN` 发给镜像。
+
 ```bash
 systemctl stop aegis-dnsd
 mv /opt/aegis/aegis-dnsd.bak /opt/aegis/aegis-dnsd

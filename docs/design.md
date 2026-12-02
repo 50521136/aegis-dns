@@ -2065,6 +2065,8 @@ systemd Restart=always 自动拉起新版本
 | 完整性 | 强制校验 `checksums.txt` 中对应条目的 SHA-256 |
 | 升级范围 | `dnsd` 与 `apid` 各自独立自更新，UI 分别提示 |
 | 限速 | GitHub API 匿名 60 次/小时，6h 一次轮询足够；可配 `GITHUB_TOKEN` 提升至 5000 |
+| 文件加速 | 管理员可选配置 HTTP/HTTPS 前缀，仅包装真实 `github.com/.../releases/download/...` 资产；自定义源失败后按候选回退内置镜像与 GitHub 直连 |
+| 文件下载安全 | API 与校验和仍直连 GitHub 信任路径；镜像请求不带 `GITHUB_TOKEN`；所有候选都强制 SHA-256 校验 |
 | 回滚 | 保留上一版本二进制为 `*.bak`，UI 提供"回滚到上一版"按钮 |
 | 签名（二期） | Release 附 minisign 签名，更新前验签 |
 

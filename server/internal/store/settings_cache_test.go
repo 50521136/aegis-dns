@@ -8,6 +8,31 @@ import (
 	"github.com/50521136/aegis-dns/server/internal/model"
 )
 
+func TestReleaseAssetPrefixPersistsAndLoadsFromSettings(t *testing.T) {
+	ctx := context.Background()
+	st, err := Open(filepath.Join(t.TempDir(), "release-prefix.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	settings, err := st.GetSettings(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	settings.ReleaseAssetPrefix = "https://mirror.example/github/"
+	if err := st.SaveSettingsAndInvalidate(ctx, settings); err != nil {
+		t.Fatal(err)
+	}
+	got, err := st.GetSettings(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.ReleaseAssetPrefix != settings.ReleaseAssetPrefix {
+		t.Fatalf("persisted prefix = %q, want %q", got.ReleaseAssetPrefix, settings.ReleaseAssetPrefix)
+	}
+}
+
 // 进程内设置缓存必须满足三件事：读到的值对、写完立刻能读到新值、
 // 调用方就地改动返回值不会污染缓存。任意一条破掉都是静默的数据错误，
 // 所以三个都钉成测试。

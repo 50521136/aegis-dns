@@ -102,6 +102,7 @@ const settingsSchema = z.object({
   bootstrap_dns: z.string(),
   proxy_url: z.string(),
   proxy_enabled: z.boolean(),
+  release_asset_prefix: z.string(),
   blocking_mode: z.enum(['nxdomain', 'null_ip', 'refused', 'custom_ip']),
   custom_ip: z.string(),
   fallback_policy: z.enum(['passthrough', 'refused', 'blocklist_only']),
@@ -219,6 +220,7 @@ function SettingsPanel({ section }: { section: SettingsSection }) {
       bootstrap_dns: (s.bootstrap_dns ?? []).join('\n'),
       proxy_url: s.proxy_url ?? '',
       proxy_enabled: s.proxy_enabled ?? false,
+      release_asset_prefix: s.release_asset_prefix ?? '',
       // 密码永远从空开始：后端不回传明文，回填空串表示「不修改」
       smtp_pass: '',
     } as unknown as SettingsForm)
@@ -799,6 +801,20 @@ function SettingsPanel({ section }: { section: SettingsSection }) {
                   proxyURL={form.watch('proxy_url') ?? ''}
                   proxyEnabled={Boolean(form.watch('proxy_enabled'))}
                 />
+              </div>
+              <div className="space-y-2 rounded-xl border border-border/60 p-3">
+                <Label htmlFor="release_asset_prefix">GitHub 更新文件加速前缀</Label>
+                <Input
+                  id="release_asset_prefix"
+                  type="url"
+                  className="font-mono"
+                  placeholder="https://ghfast.top/"
+                  {...form.register('release_asset_prefix')}
+                />
+                <p className="text-xs text-muted-foreground">
+                  仅包装 GitHub Release 文件下载地址，与上面的 HTTP/SOCKS 出口代理独立。留空使用内置镜像；自定义前缀失败后仍会依次尝试内置镜像和 GitHub 直连。
+                  只填 HTTP/HTTPS 绝对地址，可带路径前缀，例如 <code>https://mirror.example/github/</code>；不能带账号密码、query 或 fragment。保存即生效。
+                </p>
               </div>
 
               <AiSettingsCard />

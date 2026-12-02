@@ -11,10 +11,93 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 )
 
+func TestNormalizeReleasePrefix(t *testing.T) {
+	for _, tc := range []struct {
+		input string
+		want  string
+	}{
+		{" https://mirror.example/github ", "https://mirror.example/github/"},
+		{"http://127.0.0.1:8080/prefix/", "http://127.0.0.1:8080/prefix/"},
+		{"", ""},
+	} {
+		got, err := NormalizeReleasePrefix(tc.input)
+		if err != nil || got != tc.want {
+			t.Errorf("NormalizeReleasePrefix(%q) = %q, %v; want %q", tc.input, got, err, tc.want)
+		}
+	}
+}
+
+func TestNormalizeReleasePrefixRejectsUnsafeURLs(t *testing.T) {
+	for _, input := range []string{
+		"github.com/owner/repo",
+		"ftp://mirror.example/path",
+		"https://user:pass@mirror.example/path",
+		"https://mirror.example/path?token=x",
+		"https://mirror.example/path#fragment",
+		"https://mirror.example/path?",
+		"https://mirror.example/path#",
+		"https://mirror.example:bad/path",
+		"https://mirror.example:65536/path",
+		"https://mirror.example:/path",
+		"https://[not-ip]/path",
+		"https://mirror.example/path\\oops",
+		"https:///path",
+	} {
+		if got, err := NormalizeReleasePrefix(input); err == nil {
+			t.Errorf("NormalizeReleasePrefix(%q) = %q, expected error", input, got)
+		}
+	}
+}
+
+func TestDownloadURLsUsesCustomPrefixBeforeDeduplicatedMirrors(t *testing.T) {
+	oldMirrors := releaseMirrors
+	releaseMirrors = []string{"https://builtin.example/prefix/", "https://builtin.example/prefix/", "https://second.example/"}
+	defer func() { releaseMirrors = oldMirrors }()
+	if err := SetReleasePrefix("https://custom.example/path"); err != nil {
+		t.Fatal(err)
+	}
+	defer SetReleasePrefix("")
+
+	raw := "https://github.com/example/repo/releases/download/v1/a.tar.gz"
+	got := downloadURLs(raw)
+	want := []string{
+		"https://custom.example/path/" + raw,
+		"https://builtin.example/prefix/" + raw,
+		"https://second.example/" + raw,
+		raw,
+	}
+	if strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Fatalf("downloadURLs() = %#v, want %#v", got, want)
+	}
+}
+
+func TestDownloadURLsOnlyWrapsRealGitHubAssets(t *testing.T) {
+	if err := SetReleasePrefix("https://custom.example/path/"); err != nil {
+		t.Fatal(err)
+	}
+	defer SetReleasePrefix("")
+	for _, raw := range []string{
+		"https://github.com.evil.example/file",
+		"https://example.com/file",
+		"https://github.com/example/repo",
+		"https://github.com/example/repo/releases/latest",
+		"https://github.com:444/example/repo/releases/download/v1/a.tar.gz",
+		"https://user:pass@github.com/example/repo/releases/download/v1/a.tar.gz",
+		"https://api.github.com/repos/example/repo/releases/latest",
+	} {
+		if got := downloadURLs(raw); len(got) != 1 || got[0] != raw {
+			t.Errorf("downloadURLs(%q) = %#v, want raw URL only", raw, got)
+		}
+	}
+}
+
 func TestDownloadURLsMirrorGitHubAssetsOnly(t *testing.T) {
+	defer SetReleasePrefix("")
 	urls := downloadURLs("https://github.com/example/repo/releases/download/v1/a.tar.gz")
 	if len(urls) != len(releaseMirrors)+1 {
 		t.Fatalf("got %d URLs, want mirrors plus direct", len(urls))
@@ -24,6 +107,84 @@ func TestDownloadURLsMirrorGitHubAssetsOnly(t *testing.T) {
 	}
 	if got := downloadURLs("https://example.com/file"); len(got) != 1 || got[0] != "https://example.com/file" {
 		t.Fatalf("non-GitHub URL candidates = %#v", got)
+	}
+}
+
+func TestDownloadVerifiedReservesBudgetForBuiltinAfterStalledCustomPrefix(t *testing.T) {
+	payload := []byte("verified from built-in mirror")
+	sum := sha256.Sum256(payload)
+	wantSHA := hex.EncodeToString(sum[:])
+
+	var customAttempts atomic.Int32
+	custom := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		customAttempts.Add(1)
+		<-r.Context().Done()
+	}))
+	defer custom.Close()
+
+	var builtinAttempts atomic.Int32
+	builtin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		builtinAttempts.Add(1)
+		_, _ = w.Write(payload)
+	}))
+	defer builtin.Close()
+
+	oldMirrors := releaseMirrors
+	releaseMirrors = []string{builtin.URL + "/"}
+	defer func() { releaseMirrors = oldMirrors }()
+	if err := SetReleasePrefix(custom.URL + "/custom"); err != nil {
+		t.Fatal(err)
+	}
+	defer SetReleasePrefix("")
+
+	path, err := downloadVerifiedWithTimeout(
+		context.Background(),
+		"https://github.com/example/repo/releases/download/v1/a.tar.gz",
+		wantSHA,
+		300*time.Millisecond,
+	)
+	if err != nil {
+		t.Fatalf("fallback to built-in mirror failed: %v", err)
+	}
+	defer os.Remove(path)
+	got, err := os.ReadFile(path)
+	if err != nil || string(got) != string(payload) {
+		t.Fatalf("downloaded bytes = %q, err=%v", got, err)
+	}
+	if customAttempts.Load() != 1 || builtinAttempts.Load() != 1 {
+		t.Fatalf("attempts: custom=%d builtin=%d; want one of each", customAttempts.Load(), builtinAttempts.Load())
+	}
+}
+
+func TestCustomPrefixDoesNotReceiveGitHubToken(t *testing.T) {
+	payload := []byte("asset without token")
+	sum := sha256.Sum256(payload)
+	wantSHA := hex.EncodeToString(sum[:])
+	authHeader := make(chan string, 1)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		authHeader <- r.Header.Get("Authorization")
+		_, _ = w.Write(payload)
+	}))
+	defer server.Close()
+
+	if err := SetReleasePrefix(server.URL + "/github"); err != nil {
+		t.Fatal(err)
+	}
+	defer SetReleasePrefix("")
+	t.Setenv("GITHUB_TOKEN", "test-token")
+
+	path, err := downloadVerifiedWithTimeout(
+		context.Background(),
+		"https://github.com/example/repo/releases/download/v1/a.tar.gz",
+		wantSHA,
+		2*time.Second,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	os.Remove(path)
+	if got := <-authHeader; got != "" {
+		t.Fatalf("custom asset source received Authorization header %q", got)
 	}
 }
 

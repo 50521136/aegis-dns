@@ -229,25 +229,26 @@ func (s *Server) settingsJSON(set *model.GlobalSettings) map[string]any {
 		"split_rule_error":       set.SplitRuleError,
 		"split_rule_presets":     splitrule.Presets,
 		// 分栏返回：前端白名单/黑名单各用一个下拉，不用自己过滤。
-		"domestic_presets": splitrule.PresetsByKind(splitrule.KindDomestic),
-		"gfw_presets":      splitrule.PresetsByKind(splitrule.KindGfw),
-		"bootstrap_dns":    set.BootstrapDNS,
-		"proxy_url":        set.ProxyURL,
-		"proxy_enabled":    set.ProxyEnabled,
-		"blocking_mode":    set.BlockingMode,
-		"custom_ip":        set.CustomIP,
-		"fallback_policy":  set.FallbackPolicy,
-		"cache_size":       set.CacheSize,
-		"cache_min_ttl":    set.CacheMinTTL,
-		"cache_max_ttl":    set.CacheMaxTTL,
-		"rate_limit_qps":   set.RateLimitQPS,
-		"max_inflight":     set.MaxInflight,
-		"query_timeout_ms": set.QueryTimeoutMS,
-		"query_log_size":   set.QueryLogSize,
-		"enable_query_log": set.EnableQueryLog,
-		"enable_doh":       set.EnableDoH,
-		"enable_dot":       set.EnableDoT,
-		"enable_plain_dns": set.EnablePlainDNS,
+		"domestic_presets":     splitrule.PresetsByKind(splitrule.KindDomestic),
+		"gfw_presets":          splitrule.PresetsByKind(splitrule.KindGfw),
+		"bootstrap_dns":        set.BootstrapDNS,
+		"proxy_url":            set.ProxyURL,
+		"proxy_enabled":        set.ProxyEnabled,
+		"release_asset_prefix": set.ReleaseAssetPrefix,
+		"blocking_mode":        set.BlockingMode,
+		"custom_ip":            set.CustomIP,
+		"fallback_policy":      set.FallbackPolicy,
+		"cache_size":           set.CacheSize,
+		"cache_min_ttl":        set.CacheMinTTL,
+		"cache_max_ttl":        set.CacheMaxTTL,
+		"rate_limit_qps":       set.RateLimitQPS,
+		"max_inflight":         set.MaxInflight,
+		"query_timeout_ms":     set.QueryTimeoutMS,
+		"query_log_size":       set.QueryLogSize,
+		"enable_query_log":     set.EnableQueryLog,
+		"enable_doh":           set.EnableDoH,
+		"enable_dot":           set.EnableDoT,
+		"enable_plain_dns":     set.EnablePlainDNS,
 		// 描述文件（iOS / macOS）开关。后两个是「描述文件内部允许哪种载荷」，
 		// 受全局协议开关约束：生效值 = 全局 && 本开关（前端据此把开关置灰）。
 		// 生效值的计算只发生在后端 protos() / 前端的表单联动各一处，
@@ -377,6 +378,7 @@ type settingsPatch struct {
 	BootstrapDNS        *[]string `json:"bootstrap_dns"`
 	ProxyURL            *string   `json:"proxy_url"`
 	ProxyEnabled        *bool     `json:"proxy_enabled"`
+	ReleaseAssetPrefix  *string   `json:"release_asset_prefix"`
 	BlockingMode        *string   `json:"blocking_mode"`
 	CustomIP            *string   `json:"custom_ip"`
 	FallbackPolicy      *string   `json:"fallback_policy"`
@@ -484,6 +486,11 @@ func validateSettingsPatch(p *settingsPatch) error {
 			return fmt.Errorf("未知的上游选择模式 %q，可选：parallel / fastest / load_balance / hedge", m)
 		}
 	}
+	if p.ReleaseAssetPrefix != nil {
+		if _, err := selfupdate.NormalizeReleasePrefix(*p.ReleaseAssetPrefix); err != nil {
+			return fmt.Errorf("GitHub 文件加速地址无效: %w", err)
+		}
+	}
 	return nil
 }
 
@@ -532,6 +539,10 @@ func applySettingsPatch(dst *model.GlobalSettings, p *settingsPatch) {
 	}
 	if p.ProxyURL != nil {
 		dst.ProxyURL = strings.TrimSpace(*p.ProxyURL)
+	}
+	if p.ReleaseAssetPrefix != nil {
+		normalized, _ := selfupdate.NormalizeReleasePrefix(*p.ReleaseAssetPrefix)
+		dst.ReleaseAssetPrefix = normalized
 	}
 	setBool(&dst.ProxyEnabled, p.ProxyEnabled)
 	if p.BlockingMode != nil {
@@ -978,6 +989,9 @@ func (s *Server) applyProxy(ctx context.Context, set *model.GlobalSettings) {
 	if err := selfupdate.SetProxy(raw); err != nil {
 		s.log.Warn("在线更新的代理地址无效，保持原设置", "err", err)
 	}
+	if err := selfupdate.SetReleasePrefix(set.ReleaseAssetPrefix); err != nil {
+		s.log.Warn("GitHub 文件加速地址无效，保持原设置", "err", err)
+	}
 }
 
 // ApplyProxyFromSettings 在启动时按已保存的设置初始化代理。
@@ -990,6 +1004,9 @@ func (s *Server) ApplyProxyFromSettings(ctx context.Context) {
 }
 
 func validateSettings(s *model.GlobalSettings) error {
+	if _, err := selfupdate.NormalizeReleasePrefix(s.ReleaseAssetPrefix); err != nil {
+		return errValidation("GitHub 文件加速地址无效: " + err.Error())
+	}
 	switch s.BlockingMode {
 	case model.BlockingNXDOMAIN, model.BlockingNullIP, model.BlockingRefused, model.BlockingCustomIP:
 	default:

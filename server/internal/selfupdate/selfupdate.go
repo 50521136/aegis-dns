@@ -20,6 +20,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"sync/atomic"
 
 	"github.com/50521136/aegis-dns/server/internal/netproxy"
@@ -110,6 +111,68 @@ func SetProxy(raw string) error {
 	}
 	proxyTransport.Store(tr)
 	return nil
+}
+
+var releasePrefix atomic.Pointer[string]
+
+// NormalizeReleasePrefix validates and canonicalizes a GitHub asset acceleration prefix.
+// An empty string clears the setting; non-empty values must be absolute HTTP(S) URLs
+// without user information, query parameters, or fragments.
+func NormalizeReleasePrefix(raw string) (string, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return "", nil
+	}
+	if strings.ContainsAny(raw, "\\\r\n	") {
+		return "", fmt.Errorf("加速地址包含非法字符")
+	}
+	u, err := url.Parse(raw)
+	if err != nil || !u.IsAbs() || u.Opaque != "" || u.Host == "" || u.Hostname() == "" {
+		return "", fmt.Errorf("加速地址必须是有效的 HTTP/HTTPS 绝对 URL")
+	}
+	if u.Scheme != "http" && u.Scheme != "https" {
+		return "", fmt.Errorf("加速地址只支持 HTTP 或 HTTPS")
+	}
+	if u.User != nil {
+		return "", fmt.Errorf("加速地址不能包含用户名或密码")
+	}
+	if strings.HasSuffix(u.Host, ":") {
+		return "", fmt.Errorf("加速地址的端口不合法")
+	}
+	if port := u.Port(); port != "" {
+		n, portErr := strconv.Atoi(port)
+		if portErr != nil || n < 1 || n > 65535 {
+			return "", fmt.Errorf("加速地址的端口不合法")
+		}
+	}
+	if u.RawQuery != "" || u.ForceQuery || strings.Contains(raw, "#") {
+		return "", fmt.Errorf("加速地址不能包含 query 或 fragment")
+	}
+	if !strings.HasSuffix(raw, "/") {
+		raw += "/"
+	}
+	return raw, nil
+}
+
+// SetReleasePrefix changes the optional prefix used only for GitHub release assets.
+func SetReleasePrefix(raw string) error {
+	normalized, err := NormalizeReleasePrefix(raw)
+	if err != nil {
+		return err
+	}
+	if normalized == "" {
+		releasePrefix.Store(nil)
+		return nil
+	}
+	releasePrefix.Store(&normalized)
+	return nil
+}
+
+func currentReleasePrefix() string {
+	if prefix := releasePrefix.Load(); prefix != nil {
+		return *prefix
+	}
+	return ""
 }
 
 func currentTransport() *http.Transport {
@@ -317,17 +380,37 @@ func assetClient() *http.Client {
 	return &http.Client{Timeout: assetDownloadTimeout}
 }
 
-func downloadURLs(raw string) []string {
-	urls := make([]string, 0, len(releaseMirrors)+1)
-	if currentTransport() != nil {
-		urls = append(urls, raw)
+func isGitHubAssetURL(raw string) bool {
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme != "https" || u.Opaque != "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+		return false
 	}
-	for _, mirror := range releaseMirrors {
-		if strings.HasPrefix(raw, "https://github.com/") {
-			urls = append(urls, mirror+raw)
+	if !strings.EqualFold(u.Hostname(), "github.com") || u.Port() != "" || u.Path == "" {
+		return false
+	}
+	parts := strings.Split(strings.Trim(u.Path, "/"), "/")
+	return len(parts) >= 6 && parts[2] == "releases" && parts[3] == "download" && parts[0] != "" && parts[1] != "" && parts[4] != "" && parts[5] != ""
+}
+
+func downloadURLs(raw string) []string {
+	urls := make([]string, 0, len(releaseMirrors)+2)
+	seen := make(map[string]struct{}, cap(urls))
+	appendUnique := func(candidate string) {
+		if _, exists := seen[candidate]; exists {
+			return
+		}
+		seen[candidate] = struct{}{}
+		urls = append(urls, candidate)
+	}
+	if isGitHubAssetURL(raw) {
+		if prefix := currentReleasePrefix(); prefix != "" {
+			appendUnique(prefix + raw)
+		}
+		for _, mirror := range releaseMirrors {
+			appendUnique(mirror + raw)
 		}
 	}
-	urls = append(urls, raw)
+	appendUnique(raw)
 	return urls
 }
 
@@ -357,18 +440,26 @@ func downloadOne(ctx context.Context, url, wantSHA string, dst io.Writer) error 
 }
 
 func downloadVerified(ctx context.Context, rawURL, wantSHA string) (string, error) {
+	return downloadVerifiedWithTimeout(ctx, rawURL, wantSHA, assetDownloadTimeout)
+}
+
+// downloadVerifiedWithTimeout shares one bounded budget fairly across remaining
+// candidates so a stalled source cannot consume time reserved for later fallbacks.
+func downloadVerifiedWithTimeout(ctx context.Context, rawURL, wantSHA string, timeout time.Duration) (string, error) {
 	if wantSHA == "" {
 		return "", fmt.Errorf("缺少校验和，拒绝应用未经验证的更新")
 	}
 	var errs []string
-	deadline := time.Now().Add(assetDownloadTimeout)
-	for _, url := range downloadURLs(rawURL) {
+	urls := downloadURLs(rawURL)
+	deadline := time.Now().Add(timeout)
+	for i, url := range urls {
 		remaining := time.Until(deadline)
 		if remaining <= 0 {
 			errs = append(errs, "下载总时限已到")
 			break
 		}
-		attemptCtx, cancel := context.WithTimeout(ctx, remaining)
+		attemptBudget := remaining / time.Duration(len(urls)-i)
+		attemptCtx, cancel := context.WithTimeout(ctx, attemptBudget)
 		tmp, err := os.CreateTemp("", "aegis-update-*.tar.gz")
 		if err != nil {
 			cancel()

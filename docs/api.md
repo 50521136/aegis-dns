@@ -542,6 +542,7 @@ access token，改密码就形同虚设。
   "invite_code": "",
   "update_repo": "50521136/aegis-dns",
   "update_channel": "stable",
+  "release_asset_prefix": "",
   "enable_doh": true,
   "enable_dot": true,
   "enable_plain_dns": true,
@@ -613,6 +614,9 @@ access token，改密码就形同虚设。
 | `query_timeout_ms` | 500 – 60000 |
 | `sub_interval_hours` | 1 – 720 |
 | `upstreams` | 至少一个 |
+| `release_asset_prefix` | 可选；空串清除；非空为 HTTP/HTTPS 绝对 URL，不可含凭据、query 或 fragment，保存后规范化为末尾带 `/`；仅用于 Release 文件下载，失败后继续内置镜像与 GitHub 直连 |
+
+字段可省略以保持原设置。下载前缀不更改 GitHub API 检查/校验和信任路径，也不向镜像发送 `GITHUB_TOKEN`；在线更新仍强制 SHA-256 校验。
 
 ### GET /admin/system
 

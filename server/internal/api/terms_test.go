@@ -105,6 +105,44 @@ func TestValidateSettingsTermsRules(t *testing.T) {
 
 // applySettingsPatch 要能显式把正文清空（指针语义），
 // 否则管理员想删掉正文时前端传空串会被当成「没传」。
+func TestValidateReleaseAssetPrefixPatch(t *testing.T) {
+	valid := "https://mirror.example/github"
+	if err := validateSettingsPatch(&settingsPatch{ReleaseAssetPrefix: &valid}); err != nil {
+		t.Fatalf("valid prefix rejected: %v", err)
+	}
+	invalid := "https://user:pass@mirror.example/path"
+	if err := validateSettingsPatch(&settingsPatch{ReleaseAssetPrefix: &invalid}); err == nil {
+		t.Fatal("prefix with credentials must be rejected")
+	}
+}
+
+func TestValidateSettingsRejectsStoredInvalidReleaseAssetPrefix(t *testing.T) {
+	s := model.DefaultSettings()
+	s.ReleaseAssetPrefix = "ftp://mirror.example/path"
+	if err := validateSettings(&s); err == nil {
+		t.Fatal("invalid stored release prefix must be rejected by full settings validation")
+	}
+}
+
+func TestApplyReleaseAssetPrefixPatchNormalizesAndPreservesOmittedValue(t *testing.T) {
+	dst := model.DefaultSettings()
+	dst.ReleaseAssetPrefix = "https://old.example/"
+	newPrefix := " https://mirror.example/github "
+	applySettingsPatch(&dst, &settingsPatch{ReleaseAssetPrefix: &newPrefix})
+	if dst.ReleaseAssetPrefix != "https://mirror.example/github/" {
+		t.Fatalf("normalized prefix = %q", dst.ReleaseAssetPrefix)
+	}
+	applySettingsPatch(&dst, &settingsPatch{})
+	if dst.ReleaseAssetPrefix != "https://mirror.example/github/" {
+		t.Fatalf("omitted prefix changed to %q", dst.ReleaseAssetPrefix)
+	}
+	empty := ""
+	applySettingsPatch(&dst, &settingsPatch{ReleaseAssetPrefix: &empty})
+	if dst.ReleaseAssetPrefix != "" {
+		t.Fatalf("empty prefix did not clear: %q", dst.ReleaseAssetPrefix)
+	}
+}
+
 func TestApplySettingsPatchClearsTerms(t *testing.T) {
 	dst := model.DefaultSettings()
 	if dst.TermsContent == "" {
