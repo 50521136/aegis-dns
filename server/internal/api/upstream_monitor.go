@@ -61,6 +61,8 @@ type upstreamStats struct {
 type upstreamMonitor struct {
 	mu      sync.RWMutex
 	history []upstreamSample
+	userMu  sync.Mutex
+	user    [3]upstreamUserSnapshot
 	// Probe pools are owned by the polling goroutine, separate from DNS serving.
 	clients   map[string]*probeClient
 	bootstrap []string
@@ -327,17 +329,29 @@ func (s *Server) RunUpstreamMonitor(ctx context.Context) {
 	}
 }
 
-func (s *Server) handleUpstreamMonitor(w http.ResponseWriter, r *http.Request) {
-	var hours, bucket int64
+func upstreamWindow(w http.ResponseWriter, r *http.Request) (hours, bucket int64, index int) {
 	switch r.URL.Query().Get("hours") {
 	case "1":
-		hours, bucket = 1, 60
+		return 1, 60, 0
 	case "6":
-		hours, bucket = 6, 300
+		return 6, 300, 1
 	case "", "24":
-		hours, bucket = 24, 600
+		return 24, 600, 2
 	default:
 		writeError(w, http.StatusBadRequest, CodeInvalidRequest, "仅支持 1、6 或 24 小时", nil)
+		return 0, 0, 0
+	}
+}
+
+func (m *upstreamMonitor) rows() []upstreamSample {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return slices.Clone(m.history)
+}
+
+func (s *Server) handleUpstreamMonitor(w http.ResponseWriter, r *http.Request) {
+	hours, bucket, _ := upstreamWindow(w, r)
+	if hours == 0 {
 		return
 	}
 	cfg, err := s.store.GetSettings(r.Context())
@@ -346,10 +360,7 @@ func (s *Server) handleUpstreamMonitor(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	groups := upstreamGroups(cfg)
-	m := &s.upstreamMonitor
-	m.mu.RLock()
-	rows := slices.Clone(m.history)
-	m.mu.RUnlock()
+	rows := s.upstreamMonitor.rows()
 	now := time.Now().Unix()
 	var data [2]upstreamStats
 	for g, addresses := range groups {

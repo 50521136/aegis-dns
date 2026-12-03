@@ -69,6 +69,60 @@ func TestUpstreamMonitor(t *testing.T) {
 	}
 }
 
+func TestUserUpstreamMonitor(t *testing.T) {
+	s := newAutoTestServer(t)
+	user := bulkMemberToken(t, s, "tenant-monitor", model.RoleUser)
+	now := time.Now().Unix()
+	s.upstreamMonitor.history = []upstreamSample{
+		{now, 0, 10}, {now, 0, transportFailure}, {now, 0, probeSkipped},
+		{now, 1, 80}, {now, 1, dnsFailure}, {now - 7200, 1, 40},
+	}
+	h := s.Handler()
+	get := func(token, path string, code int) []byte {
+		t.Helper()
+		r := httptest.NewRequest("GET", "/api/v1/"+path, nil)
+		if token != "" {
+			r.Header.Set("Authorization", "Bearer "+token)
+		}
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		if w.Code != code || !strings.Contains(w.Header().Get("Cache-Control"), "no-store") {
+			t.Fatalf("%s got %d: %s", path, w.Code, w.Body)
+		}
+		return w.Body.Bytes()
+	}
+	get("", "stats/upstream-monitor", 401)
+	get(user, "admin/upstream-monitor", 403)
+	get(user, "stats/upstream-monitor?hours=10", 400)
+	for _, tc := range []struct {
+		query string
+		count int
+		mean  float64
+	}{{"?hours=1", 2, 80}, {"?hours=6", 3, 60}, {"", 3, 60}} {
+		data := get(user, "stats/upstream-monitor"+tc.query, 200)
+		var result struct {
+			Now      int64         `json:"now"`
+			Domestic upstreamStats `json:"domestic"`
+			Overseas upstreamStats `json:"overseas"`
+		}
+		dec := json.NewDecoder(strings.NewReader(string(data)))
+		// The expected wire schema excludes configuration and skipped-probe diagnostics at every level.
+		if strings.Contains(string(data), `"configured"`) || strings.Contains(string(data), `"monitored"`) || strings.Contains(string(data), `"skipped"`) {
+			t.Fatalf("unexpected internal fields in user response: %s", data)
+		}
+		dec.DisallowUnknownFields()
+		if err := dec.Decode(&result); err != nil {
+			t.Fatal(err)
+		}
+		d, f := result.Domestic, result.Overseas
+		if result.Now < now || d.Latest != now || len(d.Points) == 0 || len(f.Points) == 0 || d.Summary.Samples != 2 || d.Summary.Transport != 1 ||
+			d.Summary.Mean == nil || *d.Summary.Mean != 10 || f.Summary.Samples != tc.count || f.Summary.DNS != 1 ||
+			f.Summary.Mean == nil || *f.Summary.Mean != tc.mean {
+			t.Fatalf("unexpected user summary: domestic=%+v overseas=%+v", d.Summary, f.Summary)
+		}
+	}
+}
+
 func TestSummarizeUpstreams(t *testing.T) {
 	now := time.Now().Unix()
 	rows := []upstreamSample{{now, 0, 1}, {now, 0, 2}, {now, 0, 3}, {now, 0, 4}, {now, 0, 90}, {now, 0, -1}, {now, 0, -2}, {now, 1, 500}, {now - 90000, 0, 900}}

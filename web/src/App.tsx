@@ -49,7 +49,7 @@ const Notifications = lazy(() => import('@/pages/Notifications'))
 const AdminLogs = lazy(() => import('@/pages/AdminLogs'))
 const AdminFeedback = lazy(() => import('@/pages/AdminFeedback'))
 const AdminTls = lazy(() => import('@/pages/AdminTls'))
-const AdminUpstreamMonitor = lazy(() => import('@/pages/AdminUpstreamMonitor'))
+const UpstreamMonitor = lazy(() => import('@/pages/UpstreamMonitor'))
 
 // Admin.tsx 里是多个命名导出，共用同一个模块 —— 用 lazyNamed 拆出来，
 // 打包后它们仍然落在同一个 chunk 里（这正是我们要的：进一次后台只拉一次）。
@@ -162,6 +162,7 @@ export default function App() {
                     <Route element={<UserOnlyRoute />}>
                       <Route path="/app" element={<Dashboard />} />
                       <Route path="/app/setup" element={<DnsSetup />} />
+                      <Route path="/app/upstream-monitor" element={<UpstreamMonitor scope="user" />} />
                       <Route path="/app/account" element={<Account />} />
                       <Route path="/app/rules" element={<Rules />} />
                       <Route path="/app/subscriptions" element={<Subscriptions />} />
@@ -192,7 +193,7 @@ export default function App() {
                       ))}
                       <Route path="/admin/users" element={<AdminUsersPage />} />
                       <Route path="/admin/announcements" element={<AdminAnnouncePage />} />
-                      <Route path="/admin/upstream-monitor" element={<AdminUpstreamMonitor />} />
+                      <Route path="/admin/upstream-monitor" element={<UpstreamMonitor scope="admin" />} />
                       <Route path="/admin/doh-monitor" element={<Navigate to="/admin/upstream-monitor" replace />} />
                       <Route path="/admin/system" element={<AdminSystemPage />} />
                       {/* 全局层与个人层共用同一份页面组件，只换 scope */}

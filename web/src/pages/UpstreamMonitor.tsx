@@ -8,11 +8,11 @@ import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
 
 type Metrics = {
-  samples: number; transport_failures: number; dns_errors: number; skipped: number
+  samples: number; transport_failures: number; dns_errors: number; skipped?: number
   mean_ms: number | null; p50_ms: number | null; p95_ms: number | null; p99_ms: number | null
 }
 type Point = Metrics & { time: number }
-type Group = { configured: number; monitored: number; latest: number; summary: Metrics; points: Point[] }
+type Group = { configured?: number; monitored?: number; latest: number; summary: Metrics; points: Point[] }
 type Stats = { domestic: Group; overseas: Group; now: number }
 
 const ranges = [1, 6, 24] as const
@@ -59,7 +59,7 @@ function Trend({ title, lines, data }: { title: string; lines: readonly (typeof 
               <div>样本 {number.format(point.samples)}</div>
               <div>传输失败 {counts(point.transport_failures, point.samples)}</div>
               <div>DNS 错误 {counts(point.dns_errors, point.samples)}</div>
-              {point.skipped > 0 && <div>跳过 {number.format(point.skipped)}</div>}
+              {!!point.skipped && <div>跳过 {number.format(point.skipped)}</div>}
               {lines.map((line) => <div key={line.key}>{line.title}：{ms(point[line.key])}{point[line.key] != null && ' ms'}</div>)}
             </div>
           }} />
@@ -72,12 +72,12 @@ function Trend({ title, lines, data }: { title: string; lines: readonly (typeof 
   </section>
 }
 
-export default function AdminUpstreamMonitor() {
+export default function UpstreamMonitor({ scope }: { scope: 'admin' | 'user' }) {
   const [group, setGroup] = useState<keyof typeof groups>('domestic')
   const [hours, setHours] = useState<(typeof ranges)[number]>(24)
   const query = useQuery({
-    queryKey: ['admin', 'upstream-monitor', hours],
-    queryFn: async ({ signal }) => (await api.get<Stats>('/admin/upstream-monitor', { params: { hours }, signal })).data,
+    queryKey: [scope, 'upstream-monitor', hours],
+    queryFn: async ({ signal }) => (await api.get<Stats>(scope === 'admin' ? '/admin/upstream-monitor' : '/stats/upstream-monitor', { params: { hours }, signal })).data,
     refetchInterval: 30_000,
     refetchOnWindowFocus: true,
   })
@@ -85,7 +85,7 @@ export default function AdminUpstreamMonitor() {
   const start = result?.points.findIndex((point) => point.samples > 0) ?? -1
   const data = start < 0 ? [] : result!.points.slice(start)
   return <div className="min-w-0 space-y-5">
-    <PageHeader title="上游延迟" icon={<ChartNoAxesCombined className="size-5" />} actions={
+    <PageHeader title="上游延迟" description={scope === 'user' ? '服务端到上游 DNS 的探测延迟，不含设备到服务端的连接耗时' : undefined} icon={<ChartNoAxesCombined className="size-5" />} actions={
       <Button variant="outline" size="icon" className="size-11" aria-label="刷新监控数据" title="刷新监控数据" loading={query.isFetching} onClick={() => void query.refetch()}>
         <RefreshCw />
       </Button>
@@ -105,18 +105,18 @@ export default function AdminUpstreamMonitor() {
         <div className="flex flex-wrap items-baseline justify-between gap-1">
           <h2 id="upstream-group" className="text-base font-semibold">{groups[group]}</h2>
           <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-            <span>{result.monitored}{result.monitored < result.configured && ` / ${result.configured}`} 个上游</span>
+            {result.monitored != null && result.configured != null && <span>{result.monitored}{result.monitored < result.configured && ` / ${result.configured}`} 个上游</span>}
             {result.latest > 0 && <time dateTime={new Date(result.latest * 1000).toISOString()}>{fullTime.format(result.latest * 1000)} 北京时间</time>}
             {result.latest > 0 && query.data!.now - result.latest > 120 && <Badge variant="warning">采样已过期</Badge>}
           </div>
         </div>
         {result.configured === 0 && <p role="status" className="text-sm text-muted-foreground">未配置{groups[group]}</p>}
-        {result.configured > 0 && result.summary.samples === 0 && <p role="status" className="text-sm text-muted-foreground">该时段暂无探测数据</p>}
+        {result.configured !== 0 && result.summary.samples === 0 && <p role="status" className="text-sm text-muted-foreground">该时段暂无探测数据</p>}
         <dl className="flex flex-wrap gap-x-5 gap-y-1 text-sm tabular-nums">
           <div className="flex gap-1.5"><dt className="text-muted-foreground">样本</dt><dd>{number.format(result.summary.samples)}</dd></div>
           <div className="flex gap-1.5"><dt className="text-muted-foreground">传输失败</dt><dd>{counts(result.summary.transport_failures, result.summary.samples)}</dd></div>
           <div className="flex gap-1.5"><dt className="text-muted-foreground">DNS 错误</dt><dd>{counts(result.summary.dns_errors, result.summary.samples)}</dd></div>
-          {result.summary.skipped > 0 && <div className="flex gap-1.5"><dt className="text-muted-foreground">跳过</dt><dd>{number.format(result.summary.skipped)}</dd></div>}
+          {!!result.summary.skipped && <div className="flex gap-1.5"><dt className="text-muted-foreground">跳过</dt><dd>{number.format(result.summary.skipped)}</dd></div>}
         </dl>
       </div>
       <dl className="grid grid-cols-2 gap-2 sm:grid-cols-4">

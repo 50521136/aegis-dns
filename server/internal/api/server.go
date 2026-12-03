@@ -217,6 +217,7 @@ func (s *Server) Handler() http.Handler {
 			r.Get("/stats/timeseries", s.handleStatsTimeseries)
 			r.Get("/stats/top", s.handleStatsTop)
 			r.Get("/stats/querylog", s.handleQueryLog)
+			r.Get("/stats/upstream-monitor", s.handleUserUpstreamMonitor)
 			// 清空自己的日志视图：不删数据，只把起点推到当下，
 			// 管理员那边的审计记录不受影响。
 			// 注意：这一组路由都显式带 /me 前缀（和上面的 /me/cache/flush 一致），

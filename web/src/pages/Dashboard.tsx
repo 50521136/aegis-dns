@@ -25,6 +25,7 @@ import {
   Crown,
   CheckCircle2,
   CalendarCheck,
+  ChartNoAxesCombined,
   ArrowRight,
   ChevronDown,
   ChevronUp,
@@ -207,6 +208,12 @@ export default function Dashboard({ scope = 'user' }: { scope?: Scope }) {
                 <Link to="/app/setup">
                   <BookOpen />
                   接入配置
+                </Link>
+              </Button>
+              <Button variant="outline" size="sm" asChild>
+                <Link to="/app/upstream-monitor">
+                  <ChartNoAxesCombined />
+                  上游延迟
                 </Link>
               </Button>
             </div>
