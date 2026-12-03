@@ -48,6 +48,7 @@ const Admin = lazy(() => import('@/pages/Admin'))
 const AdminLogs = lazy(() => import('@/pages/AdminLogs'))
 const AdminFeedback = lazy(() => import('@/pages/AdminFeedback'))
 const AdminTls = lazy(() => import('@/pages/AdminTls'))
+const AdminDoHMonitor = lazy(() => import('@/pages/AdminDoHMonitor'))
 
 // Admin.tsx 里是多个命名导出，共用同一个模块 —— 用 lazyNamed 拆出来，
 // 打包后它们仍然落在同一个 chunk 里（这正是我们要的：进一次后台只拉一次）。
@@ -168,6 +169,7 @@ export default function App() {
                       <Route path="/admin/member" element={<AdminMemberPage />} />
                       <Route path="/admin/announcements" element={<AdminAnnouncePage />} />
                       <Route path="/admin/dns" element={<AdminDnsPage />} />
+                      <Route path="/admin/doh-monitor" element={<AdminDoHMonitor />} />
                       <Route path="/admin/general" element={<AdminGeneralPage />} />
                       <Route path="/admin/security" element={<AdminSecurityPage />} />
                       <Route path="/admin/email" element={<AdminEmailPage />} />

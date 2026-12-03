@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { Link } from 'react-router-dom'
 import { TierPanel } from '@/components/TierPanel'
 import { listTiers } from '@/api/tiers'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
@@ -1400,6 +1401,7 @@ export function AdminSystemPage() {
     >
       <div className="space-y-6">
         <SystemPanel />
+        <Button variant="outline" asChild><Link to="/admin/doh-monitor">DoH 外网监控</Link></Button>
         <BackupCard />
         <UpdateCard />
       </div>
