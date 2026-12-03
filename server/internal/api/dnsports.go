@@ -280,7 +280,9 @@ func (s *Server) applyDoHPort(port int) applyPortResult {
 			Message: fmt.Sprintf("dnsd 已重启但 %d 端口没有进入监听（可能被别的程序抢占了），已回滚到原端口", port)}
 	}
 
+	s.upstreamListenMu.Lock()
 	s.cfg.DNS.ListenDOH = newAddr
+	s.upstreamListenMu.Unlock()
 	return applyPortResult{OK: true, Port: port,
 		Message: fmt.Sprintf("DoH 已切到 %d 端口，dnsd 已重启生效", port)}
 }

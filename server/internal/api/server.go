@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"path"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -43,8 +44,9 @@ type Server struct {
 	// 而设置可以在运行期改，需要能整体替换。
 	diagnoser diagnoserIface
 	// secretBox 负责加解密模型 Key（密钥来自 .env）。
-	secretBox  *secretBox
-	dohMonitor dohMonitorState
+	secretBox        *secretBox
+	upstreamMonitor  upstreamMonitor
+	upstreamListenMu sync.RWMutex
 
 	httpSrv  *http.Server
 	tlsSrv   *http.Server
@@ -61,16 +63,15 @@ func New(
 	log *slog.Logger,
 ) *Server {
 	s := &Server{
-		cfg:        cfg,
-		store:      st,
-		coord:      cd,
-		subs:       subs,
-		tokens:     auth.NewTokenService(cfg.API.JWTSecret, "aegis-dns"),
-		certs:      certs,
-		log:        log,
-		startedAt:  time.Now(),
-		ipLimiter:  newIPLimiter(600, 120),
-		dohMonitor: newDoHMonitorState(),
+		cfg:       cfg,
+		store:     st,
+		coord:     cd,
+		subs:      subs,
+		tokens:    auth.NewTokenService(cfg.API.JWTSecret, "aegis-dns"),
+		certs:     certs,
+		log:       log,
+		startedAt: time.Now(),
+		ipLimiter: newIPLimiter(600, 120),
 	}
 	if sub, err := webdist.FS(); err == nil {
 		s.staticFS = sub
@@ -111,7 +112,7 @@ func (s *Server) Handler() http.Handler {
 		r.Get("/readyz", s.handleReadyz)
 		r.Get("/version", s.handleVersion)
 		r.Get("/docs", s.handleDocs)
-		r.Put("/monitor/doh", s.handleDoHMonitorUpload)
+
 		// 首页用的公开统计（无需认证，只含聚合数字）
 		r.Get("/public/stats", s.handlePublicStats)
 		// 登录/注册页需要的公开配置（是否要邀请码、是否要邮箱验证）
@@ -231,7 +232,7 @@ func (s *Server) Handler() http.Handler {
 			// --- 管理员 ---
 			r.Route("/admin", func(r chi.Router) {
 				r.Use(s.middlewareAdmin)
-				r.Get("/doh-monitor", s.handleDoHMonitor)
+				r.Get("/upstream-monitor", s.handleUpstreamMonitor)
 
 				// 全局层：管理员在这里维护作用于所有用户的规则与订阅。
 				r.Get("/rules", s.handleAdminListRules)

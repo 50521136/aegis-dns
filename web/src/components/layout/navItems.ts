@@ -64,7 +64,7 @@ export const navItems: NavItem[] = [
   { to: '/admin/announcements', label: '公告', icon: Megaphone, adminOnly: true, group: 'admin' },
   { to: '/admin/email', label: '邮箱', icon: Mail, adminOnly: true, group: 'admin' },
   { to: '/admin/dns', label: 'DNS 设置', icon: Activity, adminOnly: true, group: 'admin' },
-  { to: '/admin/doh-monitor', label: 'DoH 外网监控', icon: ChartNoAxesCombined, adminOnly: true, group: 'admin' },
+  { to: '/admin/upstream-monitor', label: '上游延迟', icon: ChartNoAxesCombined, adminOnly: true, group: 'admin' },
   { to: '/admin/general', label: '常规设置', icon: SlidersHorizontal, adminOnly: true, group: 'admin' },
   // 安全验证单独一项：它是出事时才去找的开关，混在四十多个设置项里找不到
   { to: '/admin/security', label: '安全验证', icon: KeyRound, adminOnly: true, group: 'admin' },

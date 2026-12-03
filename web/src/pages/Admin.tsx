@@ -1401,7 +1401,7 @@ export function AdminSystemPage() {
     >
       <div className="space-y-6">
         <SystemPanel />
-        <Button variant="outline" asChild><Link to="/admin/doh-monitor">DoH 外网监控</Link></Button>
+        <Button variant="outline" asChild><Link to="/admin/upstream-monitor">上游延迟</Link></Button>
         <BackupCard />
         <UpdateCard />
       </div>
