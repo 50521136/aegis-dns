@@ -65,7 +65,6 @@ export default function Landing() {
   const stats = useQuery({
     queryKey: ['public', 'stats'],
     queryFn: getPublicStats,
-    refetchInterval: 60000,
     staleTime: 30000,
   })
   const ps = stats.data

@@ -83,7 +83,6 @@ export default function QueryLog() {
         domain: domain || undefined,
         action: action === 'all' ? undefined : action,
       }),
-    refetchInterval: 15000,
   })
 
   const items = query.data?.items ?? []
@@ -98,7 +97,7 @@ export default function QueryLog() {
     <div className="space-y-6">
       <PageHeader
         title="查询日志"
-        description="最近的 DNS 查询记录，每 15 秒自动刷新"
+        description="最近的 DNS 查询记录"
         icon={<ScrollText className="size-5" />}
         actions={
           <div className="flex flex-wrap items-center gap-2">

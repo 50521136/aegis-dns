@@ -161,12 +161,6 @@ export default function Subscriptions({ scope = 'user' }: { scope?: Scope }) {
   const listQuery = useQuery({
     queryKey: ['subscriptions', scope],
     queryFn: () => listSubscriptions(scope),
-    // 后台同步期间每 3 秒轮询一次，全部同步完自动停止 —— 否则用户得手动刷新
-    // 才知道下载好了没有。
-    refetchInterval: (query) =>
-      (query.state.data?.items ?? []).some((x) => x.last_status?.startsWith('pending'))
-        ? 3000
-        : false,
   })
   const presetsQuery = useQuery({
     queryKey: ['subscriptions', 'presets'],
@@ -260,9 +254,8 @@ export default function Subscriptions({ scope = 'user' }: { scope?: Scope }) {
     onMutate: (id) => setRefreshingId(id),
     onSettled: () => setRefreshingId(null),
     onSuccess: (res) => {
-      // 后台拉取，接口立刻回 202，结果靠列表轮询体现
       if (res.pending || res.last_status?.startsWith('pending')) {
-        toast.info('已开始同步', '后台下载中，条目数会自动更新')
+        toast.info('已开始同步', '后台下载中，可稍后查看同步状态')
       } else if (res.last_status === 'ok' || res.last_status?.startsWith('ok')) {
         toast.success('刷新完成', `拉取 ${formatNumber(res.last_count ?? 0)} 条`)
       } else {
@@ -297,6 +290,10 @@ export default function Subscriptions({ scope = 'user' }: { scope?: Scope }) {
         icon={<Shield className="size-5" />}
         actions={
           <>
+            <Button variant="outline" size="sm" onClick={() => void listQuery.refetch()} loading={listQuery.isFetching}>
+              <RefreshCw />
+              刷新状态
+            </Button>
             <Button
               variant="outline"
               size="sm"

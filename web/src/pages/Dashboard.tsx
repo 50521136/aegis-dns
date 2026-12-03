@@ -107,19 +107,16 @@ export default function Dashboard({ scope = 'user' }: { scope?: Scope }) {
   const summary = useQuery({
     queryKey: ['stats', 'summary', scope, range],
     queryFn: () => getSummary(range, scope),
-    refetchInterval: 30000,
   })
 
   const timeseries = useQuery({
     queryKey: ['stats', 'timeseries', scope, range],
     queryFn: () => getTimeseries(range, undefined, scope),
-    refetchInterval: 60000,
   })
 
   const top = useQuery({
     queryKey: ['stats', 'top', scope, range],
     queryFn: () => getTop(range, 8, 'blocked', scope),
-    refetchInterval: 30000,
   })
 
   // 流量排行只对管理员有意义（租户侧只有一个用户）
@@ -129,7 +126,6 @@ export default function Dashboard({ scope = 'user' }: { scope?: Scope }) {
     // 之前这里把 today 硬映射成 24h，选了今日其实拿的是滚动 24 小时。
     queryFn: () => getAdminUserTraffic(trafficRange),
     enabled: isAdmin,
-    refetchInterval: 30000,
   })
 
   const refreshing =

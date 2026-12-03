@@ -85,7 +85,6 @@ export default function AdminLogs() {
         action: action === 'all' ? undefined : action,
         user_id: userId === 'all' ? undefined : userId,
       }),
-    refetchInterval: 15000,
   })
 
   const items = query.data?.items ?? []
@@ -100,7 +99,7 @@ export default function AdminLogs() {
     <div className="space-y-6">
       <PageHeader
         title="全局日志"
-        description="所有用户的 DNS 查询记录，每 15 秒自动刷新"
+        description="所有用户的 DNS 查询记录"
         icon={<ScrollText className="size-5" />}
         actions={
           <Button

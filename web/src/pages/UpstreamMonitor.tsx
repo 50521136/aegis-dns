@@ -78,8 +78,6 @@ export default function UpstreamMonitor({ scope }: { scope: 'admin' | 'user' }) 
   const query = useQuery({
     queryKey: [scope, 'upstream-monitor', hours],
     queryFn: async ({ signal }) => (await api.get<Stats>(scope === 'admin' ? '/admin/upstream-monitor' : '/stats/upstream-monitor', { params: { hours }, signal })).data,
-    refetchInterval: 30_000,
-    refetchOnWindowFocus: true,
   })
   const result = query.data?.[group]
   const start = result?.points.findIndex((point) => point.samples > 0) ?? -1

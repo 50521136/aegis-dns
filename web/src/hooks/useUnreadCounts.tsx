@@ -23,7 +23,6 @@ import { useAuth } from './useAuth'
  *
  * 刷新策略刻意做得很轻：
  *   - 路由切换时刷新（用户点完某个入口，数字该跟着变）；
- *   - 页面重新可见时刷新（切回标签页、手机从后台回来）；
  *   - 动作后手动 refresh（标记已读、发新反馈）；
  *   - 不做定时轮询。红点只是「有新东西」的提示，延迟几十秒无人受影响，
  *     而每 30 秒一次请求会让每个在线用户常驻一条轮询链路。
@@ -76,15 +75,6 @@ export function UnreadCountsProvider({ children }: { children: React.ReactNode }
   useEffect(() => {
     void refresh()
   }, [refresh, location.pathname])
-
-  // 页面重新可见时刷新（手机切回前台最常见）。
-  useEffect(() => {
-    const onVisible = () => {
-      if (document.visibilityState === 'visible') void refresh()
-    }
-    document.addEventListener('visibilitychange', onVisible)
-    return () => document.removeEventListener('visibilitychange', onVisible)
-  }, [refresh])
 
   return (
     <UnreadCountsContext.Provider value={{ ...counts, refresh }}>

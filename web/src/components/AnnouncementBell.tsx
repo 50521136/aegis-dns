@@ -69,7 +69,6 @@ export function AnnouncementBell() {
   const query = useQuery({
     queryKey: ['announcements', 'mine'],
     queryFn: getMyAnnouncements,
-    refetchInterval: 60000,
     staleTime: 30000,
   })
 
@@ -130,7 +129,10 @@ export function AnnouncementBell() {
 
   return (
     <>
-      <DropdownMenu open={open} onOpenChange={setOpen}>
+      <DropdownMenu open={open} onOpenChange={(next) => {
+        setOpen(next)
+        if (next && query.isStale && !query.isFetching) void query.refetch()
+      }}>
         <DropdownMenuTrigger asChild>
           <button
             className="relative flex size-10 items-center justify-center rounded-xl text-muted-foreground transition-colors hover:bg-muted/60 hover:text-foreground focus:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"

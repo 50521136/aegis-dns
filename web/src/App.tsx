@@ -1,16 +1,15 @@
-import { Suspense, lazy, useEffect, useRef } from 'react'
+import { Suspense, lazy } from 'react'
 import { BrowserRouter, Navigate, Route, Routes, useLocation } from 'react-router-dom'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { ThemeProvider } from '@/hooks/useTheme'
 import { AuthProvider } from '@/hooks/useAuth'
 import { RouteErrorBoundary } from '@/components/ErrorBoundary'
-import { ToastProvider, useToast } from '@/components/ui/toast'
+import { ToastProvider } from '@/components/ui/toast'
 import { PublicLayout } from '@/components/layout/PublicLayout'
 import { AppLayout } from '@/components/layout/AppLayout'
 import { AdminSettingsLayout } from '@/components/layout/AdminSettingsLayout'
 import { ADMIN_SETTINGS_PATH } from '@/components/layout/navItems'
 import { ProtectedRoute, AdminRoute, UserOnlyRoute } from '@/components/ProtectedRoute'
-import { getVersion } from '@/api/system'
 import { RouteFallback } from '@/components/RouteFallback'
 
 // 页面全部按路由懒加载。
@@ -86,49 +85,11 @@ const queryClient = new QueryClient({
     queries: {
       retry: 1,
       refetchOnWindowFocus: false,
+      refetchOnReconnect: false,
       staleTime: 30_000,
     },
   },
 })
-
-/**
- * SPA 资源级更新检测（设计文档 14.2）：
- * 每 10 分钟请求 /api/v1/version，与启动时版本比对，变化则提示刷新。
- */
-function VersionWatcher() {
-  const toast = useToast()
-  const initial = useRef<string | null>(null)
-
-  useEffect(() => {
-    let cancelled = false
-
-    const check = async () => {
-      try {
-        const v = await getVersion()
-        const version = String(v.version ?? '')
-        if (!version) return
-        if (initial.current === null) {
-          initial.current = version
-        } else if (version !== initial.current) {
-          toast.info('服务已更新', '检测到新版本，点击右上角刷新页面以应用')
-          initial.current = version
-        }
-      } catch {
-        /* 忽略：/version 不可用不影响使用 */
-      }
-    }
-
-    check()
-    const timer = setInterval(check, 10 * 60 * 1000)
-    return () => {
-      cancelled = true
-      clearInterval(timer)
-      void cancelled
-    }
-  }, [toast])
-
-  return null
-}
 
 export default function App() {
   return (
@@ -137,7 +98,6 @@ export default function App() {
         <ToastProvider>
           <BrowserRouter>
             <AuthProvider>
-              <VersionWatcher />
               {/* 懒加载页面的加载态。放在 Routes 外层而不是每个 Route 里：
                   路由切换时整个内容区替换成占位，避免旧页面残留造成「点了没反应」的错觉。 */}
               <Suspense fallback={<RouteFallback />}>

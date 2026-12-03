@@ -2079,9 +2079,7 @@ systemd Restart=always 自动拉起新版本
 | 资源命名 | `[name]-[hash].js` 内容哈希 |
 | `index.html` | `Cache-Control: no-cache` |
 | 静态资源 | `Cache-Control: max-age=31536000, immutable` |
-| 检测 | SPA 启动 + 每 10 分钟 `fetch('/api/v1/version')`，与启动时版本比对 |
-| 提示 | 版本变化 → Toast「服务已更新，点击刷新」 |
-| 应用 | 用户点击 → `location.reload()` |
+| 应用 | 浏览器手动刷新或重新打开页面，前端不轮询版本 |
 
 > 若选择把 `dist` 外置到 CDN（13.7 的可选形态），则前端更新退化为"上传新 dist"，刷新即得新版。
 
