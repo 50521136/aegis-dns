@@ -48,6 +48,7 @@ export default function AdminTls() {
     <div className="space-y-6">
       <PageHeader
         title="证书管理"
+        headingLevel={2}
         description="DoT / DoH 使用这里的证书；通配符证书才能支持 <标识>.<域名> 形式的接入地址"
         icon={<Lock className="size-5" />}
         actions={

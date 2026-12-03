@@ -1,21 +1,15 @@
 import {
-  Activity,
   ChartNoAxesCombined,
   BookOpen,
   LayoutDashboard,
   ListFilter,
-  Lock,
   MessageSquareWarning,
   ScrollText,
   Settings,
   Crown,
-  KeyRound,
   Shield,
-  SlidersHorizontal,
   Users,
-  Gift,
   Megaphone,
-  Mail,
   Cpu,
   Bell,
   type LucideIcon,
@@ -34,6 +28,8 @@ export interface NavItem {
   /** 分组：普通用户只看到 main，管理员额外看到 admin */
   group: 'main' | 'admin'
 }
+
+export const ADMIN_SETTINGS_PATH = '/admin/settings'
 
 export const navItems: NavItem[] = [
   // ── 租户功能（管理员看不到）──
@@ -58,21 +54,14 @@ export const navItems: NavItem[] = [
   // ── 仅管理员 ──
   // 管理员落地页是总览（全站统计 + 流量排行），和租户侧的总览是同一个页面组件
   { to: '/admin', label: '总览', icon: LayoutDashboard, adminOnly: true, mobile: true, end: true, group: 'admin' },
-  // 管理后台按主题拆成独立入口：设置项四十多个，堆在一个页面里改一个值要滚过整屏
   { to: '/admin/users', label: '用户', icon: Users, adminOnly: true, group: 'admin' },
-  { to: '/admin/member', label: '会员与邀请', icon: Gift, adminOnly: true, group: 'admin' },
   { to: '/admin/announcements', label: '公告', icon: Megaphone, adminOnly: true, group: 'admin' },
-  { to: '/admin/email', label: '邮箱', icon: Mail, adminOnly: true, group: 'admin' },
-  { to: '/admin/dns', label: 'DNS 设置', icon: Activity, adminOnly: true, group: 'admin' },
+  { to: ADMIN_SETTINGS_PATH, label: '系统设置', icon: Settings, adminOnly: true, mobile: true, group: 'admin' },
   { to: '/admin/upstream-monitor', label: '上游延迟', icon: ChartNoAxesCombined, adminOnly: true, group: 'admin' },
-  { to: '/admin/general', label: '常规设置', icon: SlidersHorizontal, adminOnly: true, group: 'admin' },
-  // 安全验证单独一项：它是出事时才去找的开关，混在四十多个设置项里找不到
-  { to: '/admin/security', label: '安全验证', icon: KeyRound, adminOnly: true, group: 'admin' },
   { to: '/admin/system', label: '系统状态', icon: Cpu, adminOnly: true, mobile: true, group: 'admin' },
   { to: '/admin/logs', label: '全局日志', icon: ScrollText, adminOnly: true, mobile: true, group: 'admin' },
-  { to: '/admin/rules', label: '全局规则', icon: ListFilter, adminOnly: true, mobile: true, group: 'admin' },
+  { to: '/admin/rules', label: '全局规则', icon: ListFilter, adminOnly: true, group: 'admin' },
   { to: '/admin/subscriptions', label: '全局订阅', icon: Shield, adminOnly: true, group: 'admin' },
-  { to: '/admin/tls', label: '证书', icon: Lock, adminOnly: true, group: 'admin' },
   {
     to: '/admin/feedback',
     label: '反馈处理',

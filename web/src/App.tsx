@@ -1,5 +1,5 @@
 import { Suspense, lazy, useEffect, useRef } from 'react'
-import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom'
+import { BrowserRouter, Navigate, Route, Routes, useLocation } from 'react-router-dom'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { ThemeProvider } from '@/hooks/useTheme'
 import { AuthProvider } from '@/hooks/useAuth'
@@ -7,6 +7,8 @@ import { RouteErrorBoundary } from '@/components/ErrorBoundary'
 import { ToastProvider, useToast } from '@/components/ui/toast'
 import { PublicLayout } from '@/components/layout/PublicLayout'
 import { AppLayout } from '@/components/layout/AppLayout'
+import { AdminSettingsLayout } from '@/components/layout/AdminSettingsLayout'
+import { ADMIN_SETTINGS_PATH } from '@/components/layout/navItems'
 import { ProtectedRoute, AdminRoute, UserOnlyRoute } from '@/components/ProtectedRoute'
 import { getVersion } from '@/api/system'
 import { RouteFallback } from '@/components/RouteFallback'
@@ -44,7 +46,6 @@ const QueryLog = lazy(() => import('@/pages/QueryLog'))
 const Settings = lazy(() => import('@/pages/Settings'))
 const Feedback = lazy(() => import('@/pages/Feedback'))
 const Notifications = lazy(() => import('@/pages/Notifications'))
-const Admin = lazy(() => import('@/pages/Admin'))
 const AdminLogs = lazy(() => import('@/pages/AdminLogs'))
 const AdminFeedback = lazy(() => import('@/pages/AdminFeedback'))
 const AdminTls = lazy(() => import('@/pages/AdminTls'))
@@ -62,6 +63,23 @@ const AdminEmailPage = lazyNamed(() => import('@/pages/Admin'), 'AdminEmailPage'
 const AdminSystemPage = lazyNamed(() => import('@/pages/Admin'), 'AdminSystemPage')
 const AdminRulesPage = lazyNamed(() => import('@/pages/AdminAssetsPages'), 'AdminRulesPage')
 const AdminSubsPage = lazyNamed(() => import('@/pages/AdminAssetsPages'), 'AdminSubsPage')
+
+const adminSettingsSections = [
+  { path: 'general', label: '常规', Page: AdminGeneralPage },
+  { path: 'dns', label: 'DNS', Page: AdminDnsPage },
+  { path: 'security', label: '安全验证', Page: AdminSecurityPage },
+  { path: 'email', label: '邮箱', Page: AdminEmailPage },
+  { path: 'tls', label: '证书', Page: AdminTls },
+  { path: 'member', label: '会员与邀请', Page: AdminMemberPage },
+].map((section) => ({
+  ...section,
+  to: section.path === 'general' ? ADMIN_SETTINGS_PATH : `${ADMIN_SETTINGS_PATH}/${section.path}`,
+}))
+
+function SettingsRedirect({ pathname }: { pathname: string }) {
+  const { search, hash } = useLocation()
+  return <Navigate to={{ pathname, search, hash }} replace />
+}
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -159,26 +177,27 @@ export default function App() {
 
                     {/* 仅管理员 */}
                     <Route element={<AdminRoute />}>
-                      {/* 管理员落地页是总览（全站统计 + 流量排行）；
-                          用户/设置/系统这些控制面功能挪到 /admin/manage */}
                       <Route path="/admin" element={<Dashboard scope="global" />} />
-                      {/* 管理后台按主题拆成独立页面：设置项已经四十多个，
-                          全塞一个 Tab 面板里既难找，也没法把某个页面的地址发出去 */}
-                      <Route path="/admin/manage" element={<Admin />} />
+                      <Route path={ADMIN_SETTINGS_PATH} element={<AdminSettingsLayout sections={adminSettingsSections} />}>
+                        {adminSettingsSections.map(({ path, to, Page }) => to === ADMIN_SETTINGS_PATH ? (
+                          <Route key={to} index element={<Page />} />
+                        ) : (
+                          <Route key={to} path={path} element={<Page />} />
+                        ))}
+                      </Route>
+                      {/* 保留独立设置页的旧书签，并保留查询参数与锚点。 */}
+                      <Route path="/admin/manage" element={<SettingsRedirect pathname={ADMIN_SETTINGS_PATH} />} />
+                      {adminSettingsSections.map(({ path, to }) => (
+                        <Route key={path} path={`/admin/${path}`} element={<SettingsRedirect pathname={to} />} />
+                      ))}
                       <Route path="/admin/users" element={<AdminUsersPage />} />
-                      <Route path="/admin/member" element={<AdminMemberPage />} />
                       <Route path="/admin/announcements" element={<AdminAnnouncePage />} />
-                      <Route path="/admin/dns" element={<AdminDnsPage />} />
                       <Route path="/admin/upstream-monitor" element={<AdminUpstreamMonitor />} />
                       <Route path="/admin/doh-monitor" element={<Navigate to="/admin/upstream-monitor" replace />} />
-                      <Route path="/admin/general" element={<AdminGeneralPage />} />
-                      <Route path="/admin/security" element={<AdminSecurityPage />} />
-                      <Route path="/admin/email" element={<AdminEmailPage />} />
                       <Route path="/admin/system" element={<AdminSystemPage />} />
                       {/* 全局层与个人层共用同一份页面组件，只换 scope */}
                       <Route path="/admin/rules" element={<AdminRulesPage />} />
                       <Route path="/admin/subscriptions" element={<AdminSubsPage />} />
-                      <Route path="/admin/tls" element={<AdminTls />} />
                       <Route path="/admin/feedback" element={<AdminFeedback />} />
                       <Route path="/admin/logs" element={<AdminLogs />} />
                     </Route>

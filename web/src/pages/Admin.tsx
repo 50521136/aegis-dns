@@ -273,7 +273,7 @@ function SettingsPanel({ section }: { section: SettingsSection }) {
           <Card>
             <CardHeader>
               <CardTitle>域名与引导 DNS</CardTitle>
-              <CardDescription>主域名用于生成用户专属子域名。上游服务器已移至上方独立卡片。</CardDescription>
+              <CardDescription>主域名用于生成用户专属子域名。</CardDescription>
             </CardHeader>
             <CardContent className="space-y-4">
               <div className="space-y-2">
@@ -1252,26 +1252,22 @@ function SystemPanel() {
 
 /* ---------- 主页面 ---------- */
 
-/**
- * 管理后台现在是多个独立页面，不再是一个大 Tab 面板。
- *
- * 拆开的理由：设置项已经从十几个涨到四十多个，全塞在一个页面里
- * 「改个缓存 TTL 要滚过整屏配额和 SMTP」，而且没有地址能直接发给别人。
- */
 export function AdminPage({
   title,
   description,
   icon,
   children,
+  headingLevel,
 }: {
   title: string
   description: string
   icon: React.ReactNode
   children: React.ReactNode
+  headingLevel?: 1 | 2
 }) {
   return (
     <div className="space-y-6">
-      <PageHeader title={title} description={description} icon={icon} />
+      <PageHeader title={title} description={description} icon={icon} headingLevel={headingLevel} />
       {children}
     </div>
   )
@@ -1295,6 +1291,7 @@ export function AdminMemberPage() {
   return (
     <AdminPage
       title="会员与邀请"
+      headingLevel={2}
       description="会员种类（档位）与配额、注册赠送、每日签到、邀请码与拉新奖励"
       icon={<Gift className="size-5" />}
     >
@@ -1326,6 +1323,7 @@ export function AdminDnsPage() {
   return (
     <AdminPage
       title="DNS 设置"
+      headingLevel={2}
       description="域名与上游、拦截与兜底、缓存与性能、EDNS 与 DNSSEC"
       icon={<Activity className="size-5" />}
     >
@@ -1334,17 +1332,12 @@ export function AdminDnsPage() {
   )
 }
 
-/**
- * 安全验证：极验 v4 与各入口开关。
- *
- * 单独成一个页面而不是塞进「常规设置」：常规设置里已经有访问注册、租户开关、
- * 日志、更新、代理四张卡，再加一张只会让「验证开没开」这件事更难被找到 ——
- * 而它恰恰是出事时才去找的东西。
- */
+/** 安全验证：极验 v4 与各入口开关。 */
 export function AdminSecurityPage() {
   return (
     <AdminPage
       title="安全验证"
+      headingLevel={2}
       description="极验 v4 人机验证：注册、登录、找回密码、提交反馈的独立开关"
       icon={<ShieldCheck className="size-5" />}
     >
@@ -1370,6 +1363,7 @@ export function AdminGeneralPage() {
   return (
     <AdminPage
       title="常规设置"
+      headingLevel={2}
       description="访问与注册、租户开关、日志与订阅、在线更新与代理"
       icon={<Settings className="size-5" />}
     >
@@ -1383,6 +1377,7 @@ export function AdminEmailPage() {
   return (
     <AdminPage
       title="邮箱"
+      headingLevel={2}
       description="SMTP 发信配置、注册验证、后缀白名单与自助换绑"
       icon={<Mail className="size-5" />}
     >
@@ -1407,11 +1402,6 @@ export function AdminSystemPage() {
       </div>
     </AdminPage>
   )
-}
-
-/** 兼容旧地址 /admin/manage：直接落到常规设置 */
-export default function Admin() {
-  return <AdminGeneralPage />
 }
 
 /* ---------- 手动清理 ---------- */

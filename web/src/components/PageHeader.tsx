@@ -7,9 +7,11 @@ interface PageHeaderProps {
   icon?: React.ReactNode
   actions?: React.ReactNode
   className?: string
+  headingLevel?: 1 | 2
 }
 
-export function PageHeader({ title, description, icon, actions, className }: PageHeaderProps) {
+export function PageHeader({ title, description, icon, actions, className, headingLevel = 1 }: PageHeaderProps) {
+  const Heading = headingLevel === 2 ? 'h2' : 'h1'
   return (
     <div
       className={cn(
@@ -24,7 +26,7 @@ export function PageHeader({ title, description, icon, actions, className }: Pag
           </div>
         )}
         <div className="min-w-0">
-          <h1 className="text-2xl font-semibold leading-tight tracking-tight">{title}</h1>
+          <Heading className={cn('font-semibold leading-tight', headingLevel === 2 ? 'text-lg' : 'text-2xl tracking-tight')}>{title}</Heading>
           {description && <p className="mt-1 text-sm text-muted-foreground">{description}</p>}
         </div>
       </div>

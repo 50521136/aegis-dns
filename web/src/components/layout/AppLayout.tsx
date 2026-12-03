@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { NavLink, Outlet, useLocation } from 'react-router-dom'
+import { matchPath, NavLink, Outlet, useLocation } from 'react-router-dom'
 import { motion } from 'framer-motion'
 import { ShieldCheck, X } from 'lucide-react'
 import { cn } from '@/lib/utils'
@@ -9,7 +9,7 @@ import { UnreadCountsProvider } from '@/hooks/useUnreadCounts'
 import { Sidebar } from './Sidebar'
 import { BottomTabBar } from './BottomTabBar'
 import { TopBar } from './TopBar'
-import { navItems } from './navItems'
+import { ADMIN_SETTINGS_PATH, navItems } from './navItems'
 
 function MobileDrawer({ open, onClose }: { open: boolean; onClose: () => void }) {
   const { isAdmin } = useAuth()
@@ -134,7 +134,10 @@ export function AppLayout() {
     window.scrollTo({ top: 0, behavior: 'auto' })
   }, [location.pathname])
 
-  const title = navItems.find((i) => location.pathname === i.to)?.label
+  // 大类内只切换 <Outlet />，保留标签导航的 DOM 与键盘焦点。
+  const pagePath = matchPath(`${ADMIN_SETTINGS_PATH}/*`, location.pathname)
+    ? ADMIN_SETTINGS_PATH : location.pathname
+  const title = navItems.find((i) => pagePath === i.to)?.label
 
   return (
     // UnreadCountsProvider 必须包住 Sidebar / BottomTabBar 和页面本身：
@@ -150,7 +153,7 @@ export function AppLayout() {
 
         <main className="flex-1 px-4 py-5 pb-[calc(7rem+env(safe-area-inset-bottom))] md:px-6 md:py-6 md:pb-8">
           <motion.div
-            key={location.pathname}
+            key={pagePath}
             initial={{ opacity: 0, y: 8 }}
             animate={{ opacity: 1, y: 0 }}
             transition={{ duration: 0.15, ease: 'easeOut' }}
