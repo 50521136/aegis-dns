@@ -1189,12 +1189,9 @@ func (s *Server) handleAdminSystem(w http.ResponseWriter, r *http.Request) {
 	configVersion, _ := s.store.ConfigVersion(ctx)
 	snapVer, snapAt, snapErr := s.coord.Stats()
 
-	var snapUsers, snapRules int
-	if snap, err := s.coord.Snapshot(); err == nil && snap != nil {
-		snapUsers = len(snap.Users)
-		for _, u := range snap.Users {
-			snapRules += len(u.Rules) + len(u.SubBlock) + len(u.SubAllow)
-		}
+	snapUsers, snapRules, countErr := s.coord.SnapshotCounts()
+	if snapErr == nil {
+		snapErr = countErr
 	}
 	entries, _ := s.store.CountSubEntriesAll(ctx)
 

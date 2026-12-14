@@ -304,7 +304,7 @@ func (s *Store) ReplaceSubEntriesMixed(ctx context.Context, sid string, entries 
 			 WHERE sub_id = ? AND domain IN (SELECT domain FROM new_entries2)`, sid); err != nil {
 			return err
 		}
-		return nil
+		return bumpSubRevision(ctx, tx, sid)
 	})
 }
 
@@ -351,7 +351,7 @@ func (s *Store) ReplaceSubEntries(ctx context.Context, sid, kind string, domains
 		if _, err := tx.ExecContext(ctx, `UPDATE sub_entries SET kind = ? WHERE sub_id = ?`, kind, sid); err != nil {
 			return err
 		}
-		return nil
+		return bumpSubRevision(ctx, tx, sid)
 	})
 }
 
@@ -581,4 +581,34 @@ func trimDomains(in []string) []string {
 		out = append(out, d)
 	}
 	return out
+}
+
+// Store one revision per owner in the same transaction as the entry edits.
+// Two refreshes within one second can have the same last_count and last_fetched.
+func bumpSubRevision(ctx context.Context, tx *sql.Tx, sid string) error {
+	_, err := tx.ExecContext(ctx, `INSERT INTO meta(k,v)
+ SELECT 'sub_revision:' || user_id, '1' FROM subscriptions WHERE id=? AND is_global=0
+ ON CONFLICT(k) DO UPDATE SET v=CAST(meta.v AS INTEGER)+1`, sid)
+	return err
+}
+
+// SubscriptionKeys accounts for entry replacements as well as selection
+// changes (disable, removal, promotion). It never scans sub_entries.
+func (s *Store) SubscriptionKeys(ctx context.Context) (map[string]string, error) {
+	rows, err := s.read.QueryContext(ctx, `SELECT s.user_id,coalesce(m.v,'0'),group_concat(s.id,',' ORDER BY s.id)
+ FROM subscriptions s LEFT JOIN meta m ON m.k='sub_revision:' || s.user_id
+ WHERE s.enabled=1 AND s.is_global=0 GROUP BY s.user_id,m.v`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	keys := map[string]string{}
+	for rows.Next() {
+		var uid, rev, ids string
+		if err := rows.Scan(&uid, &rev, &ids); err != nil {
+			return nil, err
+		}
+		keys[uid] = rev + ":" + ids
+	}
+	return keys, rows.Err()
 }

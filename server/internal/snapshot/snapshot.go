@@ -80,13 +80,9 @@ func atomicWrite(path string, write func(io.Writer) error) error {
 	return nil
 }
 
-// Build 从数据库构建一份完整快照。
-//
-// changedUsers 非空时生成增量快照：只重新序列化这些用户的数据，
-// 但 JSON 里仍然包含全部用户 —— dnsd 据 ChangedUsers 决定「只重建谁」。
-// 之所以不真的只写部分用户，是因为文件是 dnsd 重启后的唯一数据来源，
-// 必须始终是自包含的完整状态。
-func Build(ctx context.Context, st *store.Store, version int64, changedUsers []string) (*model.Snapshot, error) {
+// metadata loads the small configuration rows. Subscription payloads are
+// materialized separately so publishing never needs all tenant lists at once.
+func metadata(ctx context.Context, st *store.Store, version int64, changedUsers []string) (*model.Snapshot, error) {
 	settings, err := st.GetSettings(ctx)
 	if err != nil {
 		return nil, err
@@ -111,20 +107,11 @@ func Build(ctx context.Context, st *store.Store, version int64, changedUsers []s
 	if err != nil {
 		return nil, err
 	}
-	subsByUser, err := st.AllSubEntries(ctx)
-	if err != nil {
-		return nil, err
-	}
 	// 全局层：管理员的 is_global 规则与订阅，全体开启全局的用户共享同一份。
 	globalRules, err := st.AllGlobalRules(ctx)
 	if err != nil {
 		return nil, err
 	}
-	globalBlock, globalAllow, err := st.AllGlobalSubEntries(ctx)
-	if err != nil {
-		return nil, err
-	}
-
 	snap := &model.Snapshot{
 		Version:      version,
 		Schema:       model.SnapshotSchema,
@@ -159,9 +146,7 @@ func Build(ctx context.Context, st *store.Store, version int64, changedUsers []s
 			AllowRootDomain:   settings.AllowRootDomain,
 		},
 		Global: model.GlobalSnap{
-			Rules:    globalRules,
-			SubBlock: globalBlock,
-			SubAllow: globalAllow,
+			Rules: globalRules,
 		},
 		Users: make([]model.UserSnap, 0, len(users)),
 	}
@@ -182,14 +167,6 @@ func Build(ctx context.Context, st *store.Store, version int64, changedUsers []s
 		if rules, ok := rulesByUser[u.ID]; ok {
 			us.Rules = rules
 		}
-		if subs, ok := subsByUser[u.ID]; ok {
-			us.SubBlock = subs[0]
-			us.SubAllow = subs[1]
-		}
-		// 指纹必须在规则与订阅填好之后算：只覆盖影响解析结果的内容，
-		// 不含配额与会员期 —— 那些不影响任何已缓存的应答，
-		// 算进来会让「加个会员天数」白白清掉这个用户的缓存。
-		us.Fingerprint = userFingerprint(u, us)
 		// 该用户自己的「清除缓存」序号（普通用户只能清自己那份）
 		if v, err := st.GetMeta(ctx, "cache_flush_user_seq:"+u.ID); err == nil {
 			if n, err := strconv.ParseInt(strings.TrimSpace(v), 10, 64); err == nil {
@@ -198,7 +175,6 @@ func Build(ctx context.Context, st *store.Store, version int64, changedUsers []s
 		}
 		snap.Users = append(snap.Users, us)
 	}
-	snap.GlobalFingerprint = globalFingerprint(settings, snap)
 	// 清除缓存请求序号：读不到就当 0（不清），不能让一次读库失败清掉全站缓存
 	if v, err := st.GetMeta(ctx, "cache_flush_seq"); err == nil {
 		if n, err := strconv.ParseInt(strings.TrimSpace(v), 10, 64); err == nil {
@@ -274,18 +250,6 @@ func Marshal(snap *model.Snapshot) ([]byte, error) {
 	return data, nil
 }
 
-// Write 构建并原子写入快照，返回写入的快照对象。
-func Write(ctx context.Context, st *store.Store, path string, version int64, changedUsers []string) (*model.Snapshot, error) {
-	snap, err := Build(ctx, st, version, changedUsers)
-	if err != nil {
-		return nil, err
-	}
-	if err := AtomicWriteJSON(path, snap); err != nil {
-		return nil, err
-	}
-	return snap, nil
-}
-
 // Read 从磁盘读取快照。
 func Read(path string) (*model.Snapshot, error) {
 	f, err := os.Open(path)
@@ -293,7 +257,11 @@ func Read(path string) (*model.Snapshot, error) {
 		return nil, err
 	}
 	defer f.Close()
+	return Decode(f, path)
+}
 
+// Decode reads one complete legacy snapshot from an already opened file.
+func Decode(f io.Reader, path string) (*model.Snapshot, error) {
 	var snap model.Snapshot
 	dec := json.NewDecoder(f)
 	if err := dec.Decode(&snap); err != nil {

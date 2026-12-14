@@ -19,8 +19,11 @@ package coord
 
 import (
 	"context"
+
+	"errors"
 	"fmt"
 	"log/slog"
+	"os"
 	"sync"
 	"time"
 
@@ -52,6 +55,9 @@ type Coordinator struct {
 	// running 表示 builder 循环在跑（避免重复起循环）。
 	running bool
 	// lastVersion / lastAt 记录最近一次成功重建的信息，供系统状态展示。
+	index       *snapshot.Index
+	countsMu    sync.Mutex
+	cold        *snapshot.Index
 	lastVersion int64
 	lastAt      time.Time
 	lastErr     error
@@ -258,7 +264,10 @@ func (c *Coordinator) writeSnapshot(changed []string, full bool) (int64, error) 
 	}
 
 	start := time.Now()
-	snap, err := snapshot.Write(ctx, c.st, c.path, version, changedUsers)
+	c.mu.Lock()
+	prev := c.index
+	c.mu.Unlock()
+	idx, err := snapshot.Publish(ctx, c.st, c.path, version, changedUsers, prev)
 	if err != nil {
 		c.mu.Lock()
 		c.lastErr = err
@@ -267,6 +276,7 @@ func (c *Coordinator) writeSnapshot(changed []string, full bool) (int64, error) 
 	}
 
 	c.mu.Lock()
+	c.index = idx
 	c.lastVersion = version
 	c.lastAt = time.Now()
 	c.lastErr = nil
@@ -274,7 +284,7 @@ func (c *Coordinator) writeSnapshot(changed []string, full bool) (int64, error) 
 
 	c.log.Info("配置快照已重建",
 		"version", version,
-		"users", len(snap.Users),
+		"users", idx.Users,
 		"changed_users", len(changedUsers),
 		"full", full,
 		"took_ms", time.Since(start).Milliseconds(),
@@ -324,7 +334,58 @@ func (c *Coordinator) EnsureInitial(ctx context.Context) error {
 	return err
 }
 
-// Snapshot 返回当前快照（供 /admin/system 展示规模）。
+// SnapshotCounts uses the published counts. After an apid restart, scan
+// once without holding the builder lock. Never use this scan as a copy base.
+func (c *Coordinator) SnapshotCounts() (int, int, error) {
+	c.countsMu.Lock()
+	defer c.countsMu.Unlock()
+	c.mu.Lock()
+	idx := c.index
+	c.mu.Unlock()
+	if idx != nil {
+		return idx.Users, idx.Rules, nil
+	}
+	if c.cold != nil {
+		return c.cold.Users, c.cold.Rules, nil
+	}
+	f, err := os.Open(c.path)
+	if err != nil {
+		return 0, 0, err
+	}
+	defer f.Close()
+	counts := new(snapshot.Index)
+	add := func(u *model.UserSnap) {
+		counts.Users++
+		counts.Rules += len(u.Rules) + len(u.SubBlock) + len(u.SubAllow)
+	}
+	_, err = snapshot.Walk(f, func(_ *model.Snapshot, b []byte) error {
+		var u model.UserSnap
+		if err := snapshot.DecodeUser(b, &u); err != nil {
+			return err
+		}
+		add(&u)
+		return nil
+	})
+	if errors.Is(err, snapshot.ErrFieldOrder) {
+		if _, err = f.Seek(0, 0); err != nil {
+			return 0, 0, err
+		}
+		s, err := snapshot.Decode(f, c.path)
+		if err != nil {
+			return 0, 0, err
+		}
+		counts = new(snapshot.Index)
+		for i := range s.Users {
+			add(&s.Users[i])
+		}
+	} else if err != nil {
+		return 0, 0, err
+	}
+	c.cold = counts
+	return counts.Users, counts.Rules, nil
+}
+
+// Snapshot returns the full snapshot for callers that need the payload.
 func (c *Coordinator) Snapshot() (*model.Snapshot, error) {
 	return snapshot.Read(c.path)
 }

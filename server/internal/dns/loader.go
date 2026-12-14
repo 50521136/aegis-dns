@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"reflect"
 	"sync"
 	"time"
 
@@ -80,14 +81,12 @@ func (l *Loader) OnReload(fn func(model.Defaults)) { l.onReload = fn }
 // 「加了规则没用，过一会儿才生效」。设计文档承诺的「配置生效延迟 < 2s」
 // 就落在这上面。
 //
-// 定向失效的依据是快照里的 ChangedUsers：
-//   - 为空表示全量快照，影响面未知，整体清空；
-//   - 非空表示增量，只清列出的租户。
-//
-// 无论哪种情况都要顺带清掉 fallback（UserID 为空）的条目：全局设置
-// （上游、拦截模式、缓存 TTL）变了会影响未识别请求的应答，而那些条目
-// 的键里没有租户 id，只清 ChangedUsers 是覆盖不到的。
+// 用快照指纹及实测的规则内容共同判断，不能只依赖变更名单。
 func (l *Loader) invalidateCache(snap *model.Snapshot) {
+	l.invalidatePolicies(snap, nil, nil)
+}
+
+func (l *Loader) invalidatePolicies(snap *model.Snapshot, previous, current map[string]string) {
 	if l.handler == nil {
 		return
 	}
@@ -149,9 +148,8 @@ func (l *Loader) invalidateCache(snap *model.Snapshot) {
 	// prevUserFP 就地消费（删除已比对过的），剩下的就是「已删除的用户」。
 	changed := make([]string, 0, 8)
 	for _, u := range snap.Users {
-		if l.prevUserFP[u.UserID] != u.Fingerprint {
+		if old, ok := l.prevUserFP[u.UserID]; !ok || old != u.Fingerprint || previous[u.UserID] != current[u.UserID] {
 			changed = append(changed, u.UserID)
-			continue
 		}
 		delete(l.prevUserFP, u.UserID)
 	}
@@ -170,18 +168,6 @@ func (l *Loader) invalidateCache(snap *model.Snapshot) {
 	l.log.Info("规则变更，已定向失效缓存", "users", len(changed)-1, "cache_entries", c.Len())
 }
 
-func (l *Loader) rememberFileVersion(version int64) {
-	st, err := os.Stat(l.path)
-	if err != nil {
-		return
-	}
-	l.mu.Lock()
-	l.lastMTime = st.ModTime()
-	l.lastSize = st.Size()
-	l.lastVer = version
-	l.mu.Unlock()
-}
-
 // LoadOnce 读取并应用一次快照。
 //
 // 任何失败都只记录日志并保留旧配置（文档 P4 / 7.4）：
@@ -190,7 +176,7 @@ func (l *Loader) LoadOnce() error {
 	l.loadMu.Lock()
 	defer l.loadMu.Unlock()
 
-	snap, err := snapshot.Read(l.path)
+	f, err := os.Open(l.path)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			l.log.Warn("快照文件尚不存在，dnsd 以空配置启动（等待 apid 首次写入）", "path", l.path)
@@ -199,24 +185,32 @@ func (l *Loader) LoadOnce() error {
 		return err
 	}
 
-	if l.registry.Version() >= snap.Version {
-		// watcher 与轮询可能同时读到同一版本，或短暂读到旧文件；
-		// 串行化后不重复应用，但仍更新文件指纹，避免每轮轮询重复读取。
-		l.rememberFileVersion(l.registry.Version())
-		return nil
-	}
-	verBefore := l.registry.Version()
-
-	if err := l.registry.Build(snap); err != nil {
+	defer f.Close()
+	st, err := f.Stat()
+	if err != nil {
 		return err
 	}
-
-	// Build 在「版本没前进」时会直接跳过（例如文件被 touch 了一下），
-	// 这种情况下什么都没变，不该清缓存 —— 否则空转重载会把缓存打光。
-	// 用版本号是否推进来判断「这次真的应用了新配置」。
-	if l.registry.Version() != verBefore {
-		l.invalidateCache(snap)
+	prev := l.registry.Load()
+	snap, p, err := prepareFile(f, prev)
+	if err != nil {
+		return err
 	}
+	if snap.Version <= prev.version {
+		return nil
+	}
+	if err := l.registry.build(snap, p); err != nil {
+		return err
+	}
+	// Check the actual policy too: legacy or incomplete notifications may
+	// contain unchanged fp values even when the rules themselves changed.
+	var previous map[string]string
+	if prev.disk != nil {
+		previous = prev.disk.policies
+		if prev.disk.globalHash != p.globalHash || !reflect.DeepEqual(prev.defaults, snap.Defaults) {
+			l.prevUserFP = nil
+		}
+	}
+	l.invalidatePolicies(snap, previous, p.policies)
 	// 只保留指纹，快照本身用完即弃 —— 这是内存占用的关键。
 	l.prevGlobalFP = snap.GlobalFingerprint
 	next := make(map[string]string, len(snap.Users))
@@ -233,14 +227,11 @@ func (l *Loader) LoadOnce() error {
 		l.onReload(defaults)
 	}
 
-	st, err := os.Stat(l.path)
-	if err == nil {
-		l.mu.Lock()
-		l.lastMTime = st.ModTime()
-		l.lastSize = st.Size()
-		l.lastVer = snap.Version
-		l.mu.Unlock()
-	}
+	l.mu.Lock()
+	l.lastMTime = st.ModTime()
+	l.lastSize = st.Size()
+	l.lastVer = snap.Version
+	l.mu.Unlock()
 
 	l.log.Info("配置快照已加载",
 		"version", snap.Version,

@@ -35,6 +35,7 @@ type Registry struct {
 
 // registrySnapshot 是一次构建产生的不可变配置快照。
 type registrySnapshot struct {
+	disk       *diskIndex
 	version    int64
 	byClientID map[string]*UserRuntime
 	byUserID   map[string]*UserRuntime
@@ -265,7 +266,8 @@ func (s *registrySnapshot) LookupIP(ip net.IP) *UserRuntime {
 // changedUsers 非空时，未列出的用户直接复用当前 Registry 里的 UserRuntime
 // 对象与其 RuleSet 指针 —— 这是「增量重建」的全部意义：
 // 一个用户改一条规则，不该让另外几百个用户的十万条规则重新建 Trie。
-func (r *Registry) Build(snap *model.Snapshot) error {
+func (r *Registry) Build(snap *model.Snapshot) error { return r.build(snap, nil) }
+func (r *Registry) build(snap *model.Snapshot, p *prepared) error {
 	r.buildMu.Lock()
 	defer r.buildMu.Unlock()
 	if r.closed {
@@ -276,6 +278,9 @@ func (r *Registry) Build(snap *model.Snapshot) error {
 
 	if snap.Schema > model.SnapshotSchema {
 		return fmt.Errorf("快照 schema 版本 %d 高于本二进制支持的 %d，拒绝加载", snap.Schema, model.SnapshotSchema)
+	}
+	if p != nil && p.base != r.current.Load() {
+		return fmt.Errorf("配置基线已变化，请重试")
 	}
 	if snap.Version <= r.version.Load() {
 		return nil // 已经是最新，重复加载直接跳过
@@ -306,12 +311,18 @@ func (r *Registry) Build(snap *model.Snapshot) error {
 	for _, u := range snap.ChangedUsers {
 		changed[u] = true
 	}
-	incremental := len(changed) > 0
+	// A skipped generation may contain changes for any other tenant.
+	incremental := len(changed) > 0 && snap.Version == prev.version+1
 
 	// 全局层只构建一次，所有租户共享同一份 —— 见 rules.GlobalLayer 的说明。
 	// 这是「小服务器稳定运行」的关键：内存与租户数脱钩。
 	// 必须放在用户循环之外，放进去就变成每个用户建一份，等于没改。
-	sharedGlobal := rules.BuildGlobal(&snap.Global)
+	var sharedGlobal *rules.GlobalLayer
+	if p != nil {
+		sharedGlobal = p.global
+	} else {
+		sharedGlobal = rules.BuildGlobal(&snap.Global)
+	}
 
 	// 分流集合每次重建都重新构建：规则文件每天更新，而快照重建本身
 	// 是低频操作（只在配置变更时发生），没必要为它做增量。
@@ -330,14 +341,23 @@ func (r *Registry) Build(snap *model.Snapshot) error {
 		users:       make([]*UserRuntime, 0, len(snap.Users)),
 	}
 
+	if p != nil {
+		// Copy the index so the prepared candidate and its base can be collected.
+		index := p.diskIndex
+		newSnap.disk = &index
+	}
 	for i := range snap.Users {
 		us := &snap.Users[i]
 		cid := strings.ToLower(us.ClientID)
 
 		// 增量路径：该用户没变且上一版存在，直接复用整个运行时对象
 		// （包括已构建好的 RuleSet 指针）。
-		if incremental && !changed[us.UserID] {
-			if old := prev.LookupClientID(cid); old != nil {
+		canReuse := incremental && !changed[us.UserID]
+		if p != nil {
+			canReuse = p.reused[us.UserID]
+		}
+		if canReuse {
+			if old := prev.LookupClientID(cid); old != nil && old.UserID == us.UserID {
 				newSnap.byClientID[cid] = old
 				newSnap.byUserID[us.UserID] = old
 				newSnap.users = append(newSnap.users, old)
@@ -352,19 +372,14 @@ func (r *Registry) Build(snap *model.Snapshot) error {
 			}
 		}
 
-		// 关掉全局规则的用户拿 nil，其余用户共用同一份 sharedGlobal。
-		var gl *rules.GlobalLayer
-		if us.UseGlobalRules {
-			gl = sharedGlobal
-		}
-		rs, err := rules.BuildWithGlobal(gl, rules.Layers{
-			UserRules: us.Rules,
-			SubAllow:  us.SubAllow,
-			SubBlock:  us.SubBlock,
-		})
-		if err != nil {
-			// 单用户构建失败不影响其他用户（文档 P4 优雅降级）。
-			rs, _ = rules.BuildWithGlobal(gl, rules.Layers{})
+		var rs *rules.RuleSet
+		if p != nil {
+			rs = p.compiled[us.UserID]
+			if rs == nil {
+				return fmt.Errorf("缺少用户 %s 的规则", us.UserID)
+			}
+		} else {
+			rs = compileRules(sharedGlobal, us)
 		}
 
 		ur := &UserRuntime{
@@ -551,4 +566,23 @@ func (r *Registry) poolStats() []string {
 		}
 	}
 	return out
+}
+
+func compileRules(sharedGlobal *rules.GlobalLayer, us *model.UserSnap) *rules.RuleSet {
+	// 关掉全局规则的用户拿 nil，其余用户共用同一份 sharedGlobal。
+	var gl *rules.GlobalLayer
+	if us.UseGlobalRules {
+		gl = sharedGlobal
+	}
+	rs, err := rules.BuildWithGlobal(gl, rules.Layers{
+		UserRules: us.Rules,
+		SubAllow:  us.SubAllow,
+		SubBlock:  us.SubBlock,
+	})
+	if err != nil {
+		// 单用户构建失败不影响其他用户（文档 P4 优雅降级）。
+		rs, _ = rules.BuildWithGlobal(gl, rules.Layers{})
+	}
+
+	return rs
 }
