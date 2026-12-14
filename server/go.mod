@@ -4,6 +4,7 @@ go 1.26.8
 
 require (
 	github.com/AdguardTeam/dnsproxy v0.86.0
+	github.com/ameshkov/dnsstamps v1.0.3
 	github.com/fsnotify/fsnotify v1.10.1
 	github.com/go-chi/chi/v5 v5.3.2
 	github.com/golang-jwt/jwt/v5 v5.3.1
@@ -20,7 +21,6 @@ require (
 	aead.dev/minisign v0.2.0 // indirect
 	github.com/AdguardTeam/dnscrypt v0.0.2 // indirect
 	github.com/AdguardTeam/golibs v0.35.13 // indirect
-	github.com/ameshkov/dnsstamps v1.0.3 // indirect
 	github.com/dustin/go-humanize v1.0.1 // indirect
 	github.com/google/uuid v1.6.0 // indirect
 	github.com/kr/text v0.2.0 // indirect

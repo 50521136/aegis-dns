@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"math"
 	"strconv"
 	"strings"
 	"time"
@@ -58,6 +59,11 @@ func (s *Store) ConfigVersion(ctx context.Context) (int64, error) {
 // 放在事务里做「读-改-写」，避免两个并发请求拿到同一个版本号 ——
 // 版本号是 dnsd 判断「快照是否需要重载」的唯一依据，重复会导致丢更新。
 func (s *Store) BumpConfigVersion(ctx context.Context) (int64, error) {
+	return s.BumpConfigVersionAfter(ctx, 0)
+}
+
+// BumpConfigVersionAfter allocates a version above both the file and database.
+func (s *Store) BumpConfigVersionAfter(ctx context.Context, fileVersion int64) (int64, error) {
 	var next int64
 	err := s.tx(ctx, func(tx *sql.Tx) error {
 		var cur int64
@@ -67,6 +73,10 @@ func (s *Store) BumpConfigVersion(ctx context.Context) (int64, error) {
 			cur = 0
 		case err != nil:
 			return err
+		}
+		cur = max(cur, fileVersion)
+		if cur == math.MaxInt64 {
+			return errors.New("配置版本号已达上限")
 		}
 		next = cur + 1
 		_, err = tx.ExecContext(ctx,
@@ -81,6 +91,13 @@ func (s *Store) BumpConfigVersion(ctx context.Context) (int64, error) {
 }
 
 // === 全局设置 ===
+
+// SettingsForSnapshot 在发布前刷新本进程的设置缓存。独立维护进程写库时，
+// 无法使 apid 已缓存的设置失效。推进缓存代际也阻止旧的在途读取回填。
+func (s *Store) SettingsForSnapshot(ctx context.Context) (*model.GlobalSettings, error) {
+	s.invalidateSettings()
+	return s.GetSettings(ctx)
+}
 
 // GetSettings 读取全局设置，缺失的键用出厂默认值补齐。
 func (s *Store) GetSettings(ctx context.Context) (*model.GlobalSettings, error) {

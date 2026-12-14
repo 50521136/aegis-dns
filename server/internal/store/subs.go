@@ -2,9 +2,13 @@ package store
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/binary"
+	"encoding/hex"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -128,7 +132,25 @@ func (s *Store) DeleteSubByID(ctx context.Context, sid string) error {
 	})
 }
 
-// AllEnabledSubs 返回所有启用中的订阅（调度器刷新用）。
+// WalkEnabledSubSources 仅遍历调度分组所需的 id 和 URL。回调不做网络请求，
+// 避免长时间占用读事务，订阅详情在实际刷新时再按主键读取。
+func (s *Store) WalkEnabledSubSources(ctx context.Context, visit func(id, url string)) error {
+	rows, err := s.read.QueryContext(ctx, `SELECT id, url FROM subscriptions WHERE enabled=1 ORDER BY user_id, created_at`)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id, url string
+		if err := rows.Scan(&id, &url); err != nil {
+			return err
+		}
+		visit(id, url)
+	}
+	return rows.Err()
+}
+
+// AllEnabledSubs 返回所有启用中的订阅。
 func (s *Store) AllEnabledSubs(ctx context.Context) ([]*model.Subscription, error) {
 	rows, err := s.read.QueryContext(ctx,
 		`SELECT `+subCols+` FROM subscriptions WHERE enabled = 1 ORDER BY user_id, created_at`)
@@ -207,7 +229,6 @@ func (s *Store) DeleteSub(ctx context.Context, uid, sid string) error {
 	return nil
 }
 
-// UpdateSubStatus 更新订阅的抓取元信息。
 // SetSubStatus 只更新 last_status，不动 etag/条目数。
 //
 // 用途：把「同步中」这个瞬时状态落库。只放在内存里没用 —— 前端创建完会重新拉列表，
@@ -225,6 +246,14 @@ func (s *Store) SetSubStatus(ctx context.Context, sid, status string) error {
 	return nil
 }
 
+// RecordSubFailure 保留最近一次成功的缓存头和条目数，防止排队中的旧请求覆盖新值。
+func (s *Store) RecordSubFailure(ctx context.Context, sid, status string, fetchedAt int64) (count, failures int, err error) {
+	err = s.write.QueryRowContext(ctx, `UPDATE subscriptions SET last_status=?, last_fetched=?, fail_count=fail_count+1
+		WHERE id=? RETURNING last_count, fail_count`, status, fetchedAt, sid).Scan(&count, &failures)
+	return count, failures, err
+}
+
+// UpdateSubStatus 更新订阅的抓取元信息。
 func (s *Store) UpdateSubStatus(ctx context.Context, sid, etag, lastMod, status string, fetchedAt int64, count, failCount int) error {
 	_, err := s.write.ExecContext(ctx,
 		`UPDATE subscriptions SET last_etag=?, last_modified=?, last_fetched=?, last_count=?, last_status=?, fail_count=?
@@ -255,26 +284,87 @@ type SubEntry struct {
 // 读侧（AllSubEntries / AllGlobalSubEntries / SubEntriesByUser）本来就是
 // 按行读 kind 的，快照也分 block/allow 两个数组，所以只需把写侧放开。
 func (s *Store) ReplaceSubEntriesMixed(ctx context.Context, sid string, entries []SubEntry) error {
-	return s.tx(ctx, func(tx *sql.Tx) error {
+	_, err := s.ReplaceSubEntriesMixedIfChanged(ctx, sid, entries)
+	return err
+}
+
+// 只排序下标，避免复制整份条目或改动同一轮刷新共享的解析结果。
+// 同一域名最后一条排在前面，去重后与原有的写入语义一致。
+func subEntryFingerprint(entries []SubEntry) ([]int, string) {
+	order := make([]int, 0, len(entries))
+	for i := range entries {
+		if entries[i].Domain != "" {
+			order = append(order, i)
+		}
+	}
+	slices.SortFunc(order, func(i, j int) int {
+		if c := strings.Compare(entries[i].Domain, entries[j].Domain); c != 0 {
+			return c
+		}
+		return j - i
+	})
+	order = slices.CompactFunc(order, func(i, j int) bool { return entries[i].Domain == entries[j].Domain })
+
+	h := sha256.New()
+	buf := make([]byte, 0, 256)
+	for _, i := range order {
+		e := entries[i]
+		buf = binary.AppendUvarint(buf[:0], uint64(len(e.Domain)))
+		buf = append(buf, e.Domain...)
+		buf = append(buf, byte(boolInt(e.Kind == "allow")))
+		h.Write(buf)
+	}
+	return order, hex.EncodeToString(h.Sum(nil))
+}
+
+// 首次保存指纹时一并安装。旧写入接口、合并/收录和级联删除都可能绕过刷新，
+// 由数据库在同一事务内按主键清理。订阅删掉时也要清掉空集合的指纹。
+const subFingerprintTriggers = `
+CREATE TRIGGER IF NOT EXISTS sub_fp_insert AFTER INSERT ON sub_entries BEGIN
+ DELETE FROM meta WHERE k='sub_fingerprint:' || NEW.sub_id;
+END;
+CREATE TRIGGER IF NOT EXISTS sub_fp_delete AFTER DELETE ON sub_entries BEGIN
+ DELETE FROM meta WHERE k='sub_fingerprint:' || OLD.sub_id;
+END;
+CREATE TRIGGER IF NOT EXISTS sub_fp_update AFTER UPDATE ON sub_entries
+WHEN OLD.kind<>NEW.kind OR OLD.domain<>NEW.domain OR OLD.sub_id<>NEW.sub_id BEGIN
+ DELETE FROM meta WHERE k IN ('sub_fingerprint:' || OLD.sub_id, 'sub_fingerprint:' || NEW.sub_id);
+END;
+CREATE TRIGGER IF NOT EXISTS sub_fp_remove AFTER DELETE ON subscriptions BEGIN
+ DELETE FROM meta WHERE k='sub_fingerprint:' || OLD.id;
+END;`
+
+// ReplaceSubEntriesMixedIfChanged 在写事务内核对指纹。命中时不建临时表，
+// 也不读取 sub_entries。变更时条目、指纹和快照版本一起提交或回滚。
+func (s *Store) ReplaceSubEntriesMixedIfChanged(ctx context.Context, sid string, entries []SubEntry) (bool, error) {
+	order, digest := subEntryFingerprint(entries)
+	key := "sub_fingerprint:" + sid
+	changed := false
+	err := s.tx(ctx, func(tx *sql.Tx) error {
+		var prev string
+		err := tx.QueryRowContext(ctx, `SELECT coalesce((SELECT v FROM meta WHERE k=?), '')
+			FROM subscriptions WHERE id=?`, key, sid).Scan(&prev)
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrNotFound
+		}
+		if err != nil {
+			return err
+		}
+		if prev == digest {
+			return nil
+		}
 		if _, err := tx.ExecContext(ctx, `CREATE TEMP TABLE IF NOT EXISTS new_entries2 (domain TEXT PRIMARY KEY, kind TEXT NOT NULL) WITHOUT ROWID`); err != nil {
 			return err
 		}
 		if _, err := tx.ExecContext(ctx, `DELETE FROM new_entries2`); err != nil {
 			return err
 		}
-		// 同一个域名出现两次时以**最后一条**为准：列表里「先拉黑后放行」的
-		// 写法要靠后面的 allow 覆盖前面的 block（解析层已经做过这层去重，
-		// 这里再兜一次，避免上游顺序变化导致放行失效）。
-		stmt, err := tx.PrepareContext(ctx,
-			`INSERT INTO new_entries2 (domain, kind) VALUES (?, ?)
-			 ON CONFLICT(domain) DO UPDATE SET kind = excluded.kind`)
+		stmt, err := tx.PrepareContext(ctx, `INSERT INTO new_entries2 (domain, kind) VALUES (?, ?)`)
 		if err != nil {
 			return err
 		}
-		for _, e := range entries {
-			if e.Domain == "" {
-				continue
-			}
+		for _, i := range order {
+			e := entries[i]
 			k := e.Kind
 			if k != "allow" {
 				k = "block"
@@ -286,26 +376,43 @@ func (s *Store) ReplaceSubEntriesMixed(ctx context.Context, sid string, entries 
 		}
 		stmt.Close()
 
-		// 先删掉这次没出现的（含类别变化后要重写的），再插入。
-		if _, err := tx.ExecContext(ctx,
-			`DELETE FROM sub_entries WHERE sub_id = ? AND domain NOT IN (SELECT domain FROM new_entries2)`, sid); err != nil {
+		// 只删除消失的域名，新增或类别翻转的行通过主键更新。
+		deleted, err := tx.ExecContext(ctx,
+			`DELETE FROM sub_entries WHERE sub_id = ? AND domain NOT IN (SELECT domain FROM new_entries2)`, sid)
+		if err != nil {
 			return err
 		}
-		if _, err := tx.ExecContext(ctx,
+		upserted, err := tx.ExecContext(ctx,
 			`INSERT INTO sub_entries (sub_id, domain, kind)
-			 SELECT ?, domain, kind FROM new_entries2
-			 WHERE domain NOT IN (SELECT domain FROM sub_entries WHERE sub_id = ?)`,
-			sid, sid); err != nil {
+			 SELECT ?, domain, kind FROM new_entries2 WHERE true
+			 ON CONFLICT(sub_id, domain) DO UPDATE SET kind = excluded.kind
+			 WHERE sub_entries.kind <> excluded.kind`, sid)
+		if err != nil {
 			return err
 		}
-		// 类别可能变了（同一域名从 block 变 allow），统一刷一遍。
-		if _, err := tx.ExecContext(ctx,
-			`UPDATE sub_entries SET kind = (SELECT kind FROM new_entries2 n WHERE n.domain = sub_entries.domain)
-			 WHERE sub_id = ? AND domain IN (SELECT domain FROM new_entries2)`, sid); err != nil {
+		if prev == "" {
+			if _, err := tx.ExecContext(ctx, subFingerprintTriggers); err != nil {
+				return err
+			}
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO meta(k,v) VALUES(?,?)
+			ON CONFLICT(k) DO UPDATE SET v=excluded.v`, key, digest); err != nil {
 			return err
 		}
-		return bumpSubRevision(ctx, tx, sid)
+		// 旧库首次补指纹时，利用已有差集运算的结果判断是否真的有变更。
+		for _, result := range []sql.Result{deleted, upserted} {
+			n, err := result.RowsAffected()
+			if err != nil {
+				return err
+			}
+			if n > 0 {
+				changed = true
+				return bumpSubRevision(ctx, tx, sid)
+			}
+		}
+		return nil
 	})
+	return changed && err == nil, err
 }
 
 // ReplaceSubEntries 用新解析出的域名集合替换某订阅的全部条目。
@@ -611,4 +718,64 @@ func (s *Store) SubscriptionKeys(ctx context.Context) (map[string]string, error)
 		keys[uid] = rev + ":" + ids
 	}
 	return keys, rows.Err()
+}
+
+const globalSubscriptionOwner = "global"
+
+// PendingSubscriptionPublishes returns the generations that a durable snapshot
+// still needs to acknowledge. Each owner retains its generation across acknowledgements.
+func (s *Store) PendingSubscriptionPublishes(ctx context.Context) (map[string]string, error) {
+	rows, err := s.read.QueryContext(ctx, `SELECT k,v FROM meta WHERE k GLOB 'sub_publish_pending:*' AND CAST(v AS INTEGER)>0`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	pending := make(map[string]string)
+	for rows.Next() {
+		var key, token string
+		if err := rows.Scan(&key, &token); err != nil {
+			return nil, err
+		}
+		pending[strings.TrimPrefix(key, "sub_publish_pending:")] = token
+	}
+	return pending, rows.Err()
+}
+
+func (s *Store) SubscriptionPublishPending(ctx context.Context, userID string, global bool) (bool, error) {
+	owner := userID
+	if global {
+		owner = globalSubscriptionOwner
+	}
+	var one int
+	err := s.read.QueryRowContext(ctx, `SELECT 1 FROM meta WHERE k=? AND CAST(v AS INTEGER)>0`, "sub_publish_pending:"+owner).Scan(&one)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	return err == nil, err
+}
+
+// HasSubContent reports whether this subscription has any previously committed
+// content, including a valid empty set represented by its persisted fingerprint.
+func (s *Store) HasSubContent(ctx context.Context, sid string) (bool, error) {
+	var has bool
+	err := s.read.QueryRowContext(ctx, `SELECT
+ EXISTS(SELECT 1 FROM sub_entries WHERE sub_id=?) OR
+ EXISTS(SELECT 1 FROM meta WHERE k=? AND v<>'')`, sid, "sub_fingerprint:"+sid).Scan(&has)
+	return has, err
+}
+
+// AcknowledgeSubscriptionPublishes negates only tokens captured before writing
+// the snapshot. A newer concurrent mutation changes the token and stays pending.
+func (s *Store) AcknowledgeSubscriptionPublishes(ctx context.Context, captured map[string]string) error {
+	if len(captured) == 0 {
+		return nil
+	}
+	return s.tx(ctx, func(tx *sql.Tx) error {
+		for owner, token := range captured {
+			if _, err := tx.ExecContext(ctx, `UPDATE meta SET v=-CAST(v AS INTEGER) WHERE k=? AND v=? AND CAST(v AS INTEGER)>0`, "sub_publish_pending:"+owner, token); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 }

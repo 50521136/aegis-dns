@@ -102,8 +102,9 @@ func overseasPoolFor(r *Registry, snap *model.Snapshot, userUpstreams []string) 
 	// 它悄悄回退到国内上游，等于分流失效却看不出来。
 	p, err := r.pools.GetWithMode(d.UpstreamsOS, nil, d.UpstreamMode, d.BootstrapDNS)
 	if err != nil {
-		// 建池失败不影响主流程：退化成全部走国内池，解析仍然可用。
-		return nil
+		// nil 会关闭分流。保留空池让境外查询明确返回 SERVFAIL，
+		// 国内查询仍可用，修正配置后随快照重建恢复。
+		return &resolver.Pool{}
 	}
 	return p
 }

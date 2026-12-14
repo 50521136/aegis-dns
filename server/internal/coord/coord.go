@@ -22,6 +22,7 @@ import (
 
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"os"
 	"sync"
@@ -249,7 +250,13 @@ func (c *Coordinator) writeSnapshot(changed []string, full bool) (int64, error) 
 	ctx, cancel := context.WithTimeout(context.Background(), rebuildTimeout)
 	defer cancel()
 
-	version, err := c.st.BumpConfigVersion(ctx)
+	// A database restore can leave dnsd serving a version ahead of the DB.
+	// Read the version in the serialized writer, including first startup at v0.
+	fileVersion, err := snapshot.ReadVersion(c.path)
+	var version int64
+	if err == nil || errors.Is(err, os.ErrNotExist) || errors.Is(err, io.EOF) {
+		version, err = c.st.BumpConfigVersionAfter(ctx, fileVersion)
+	}
 	if err != nil {
 		c.mu.Lock()
 		c.lastErr = err
@@ -324,9 +331,14 @@ func (c *Coordinator) EnsureInitial(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	// 已经有版本号且快照文件存在时不动它。
+	// 版本相同且没有待发布订阅变更时才复用已有快照。
 	if version > 0 {
-		if _, err := snapshot.ReadVersion(c.path); err == nil {
+		fileVersion, readErr := snapshot.ReadVersion(c.path)
+		pending, pendingErr := c.st.PendingSubscriptionPublishes(ctx)
+		if pendingErr != nil {
+			return pendingErr
+		}
+		if readErr == nil && fileVersion == version && len(pending) == 0 {
 			return nil
 		}
 	}

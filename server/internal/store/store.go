@@ -58,8 +58,8 @@ type Store struct {
 	// 逐字段解析，等于把一张只有几十行的表反复读成几十次分配 ——
 	// 加上用户协议正文之后这条查询还要多带几 KB 字符串。
 	//
-	// 失效点只有一个：SaveSettings。设置只由 apid 写（dnsd 完全不碰设置，
-	// 它读的是快照文件），所以进程内缓存不存在多实例不一致问题。
+	// apid 保存设置后使缓存失效。生成快照时也刷新缓存，避免把维护工具
+	// 已经更新过的设置还原成旧值。dnsd 只读取快照。
 	settingsMu  sync.RWMutex
 	settings    *model.GlobalSettings
 	settingsGen uint64

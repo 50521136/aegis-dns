@@ -1,10 +1,6 @@
 package subsub
 
-import (
-	"context"
-	"sync"
-	"time"
-)
+import "sync"
 
 // 拉取去重：同一份内容在一轮刷新里只下载、只解析一次。
 //
@@ -29,7 +25,7 @@ type sharedFetch struct {
 
 // fetchCache 按内容等价键合并同一轮的并发拉取。
 //
-// 生命周期由调用方控制（一轮 RefreshAll 一个实例），不跨轮复用：
+// 生命周期由调用方控制（每轮每个等价组一个实例），不跨轮复用：
 // 跨轮复用会让 ETag 语义变得难以推理 —— 某个订阅拿到 304、另一个拿到
 // 200，共用一份缓存时谁赢谁输没有正确答案。一轮一清最干净。
 type fetchCache struct {
@@ -50,11 +46,7 @@ func newFetchCache() *fetchCache {
 
 // do 用 key 合并并发调用：同一 key 只有第一个真正执行 fn，其余等它的结果。
 //
-// 注意 etag/lastModified 的取舍：同组里不同的订阅可能有不同的 ETag
-// （一个上次成功、一个一直失败）。共用一次拉取时用**第一个**到达者的
-// 条件头 —— 拿到 304 的话，那些没有 ETag 的订阅会沿用旧条目，
-// 状态仍标 ok，不会丢规则。反过来（用空 ETag 强制全量）会每次都重下
-// 几十 MB，违背去重的初衷。
+// 条件头不同的请求必须分开拉取，避免把其他订阅的 304 当作自己的结果。
 func (c *fetchCache) do(key string, fn func() (*FetchResult, error)) (*FetchResult, error) {
 	c.mu.Lock()
 	if d, ok := c.done[key]; ok {
@@ -83,53 +75,51 @@ func (c *fetchCache) do(key string, fn func() (*FetchResult, error)) (*FetchResu
 	return f.res, f.err
 }
 
-// parseCache 按「内容等价键 + 列表类型」缓存解析结果。
+// Only callers sharing the very same HTTP response may share a parse.
+// An unconditional retry after a 304 always produces a distinct response.
+type parseKey struct {
+	response         *FetchResult
+	format, listType string
+}
+
+// parseCache 按「响应 + 格式 + 列表类型」缓存解析结果。
 //
 // 键里必须带 ListType：同一份内容按 blocklist 和 allowlist 解析，
 // 得到的 entries 不同（kind 默认值由 list_type 决定），复用会串类别。
 type parseCache struct {
 	mu sync.Mutex
-	m  map[string]*ParseResult
+	m  map[parseKey]*ParseResult
 }
 
 func newParseCache() *parseCache {
-	return &parseCache{m: map[string]*ParseResult{}}
+	return &parseCache{m: map[parseKey]*ParseResult{}}
 }
 
-func (c *parseCache) get(key string) (*ParseResult, bool) {
+func (c *parseCache) get(key parseKey) (*ParseResult, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	v, ok := c.m[key]
 	return v, ok
 }
 
-func (c *parseCache) put(key string, v *ParseResult) {
+func (c *parseCache) put(key parseKey, v *ParseResult) {
 	c.mu.Lock()
 	c.m[key] = v
 	c.mu.Unlock()
 }
 
-// refreshSession 是一轮刷新的共享上下文。
+// refreshSession 仅在同一轮刷新的一组等价订阅间共享。
 //
 // 为 nil 时一切都退化成「每个订阅各拉各的」，也就是去重前的行为 ——
 // 这样单个订阅的「立即刷新」（用户手动点）不会去共享别的东西。
 type refreshSession struct {
 	fetch *fetchCache
 	parse *parseCache
-	start time.Time
 }
 
 func newRefreshSession() *refreshSession {
 	return &refreshSession{
 		fetch: newFetchCache(),
 		parse: newParseCache(),
-		start: time.Now(),
 	}
 }
-
-// sessionKey 组合出解析缓存键。
-func sessionKey(canonical, listType string) string {
-	return canonical + "\x00" + listType
-}
-
-var _ = context.Background // 保持 import 稳定，ctx 由调用方传入

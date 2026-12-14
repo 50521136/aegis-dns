@@ -8,21 +8,22 @@ import (
 	"github.com/miekg/dns"
 )
 
-// suffixSet 是一组「域名及其所有子域」的匹配集合，用排序数组 + 二分实现。
+// suffixSet 是一组「域名及其所有子域」的匹配集合。
 //
 // 为什么不用 trie：订阅压平后动辄几十万条域名，而 trie 的每个节点带一个
 // map[string]*node —— 空 map 本身就要 48 字节，六十万域名撑出约一百二十万
 // 节点，实测吃到 640MB。线上 1.7G 的机器直接 OOM 被杀。
 //
-// 排序数组的内存是「每个域名一条字符串」，六十万条约 40MB，量级差 15 倍。
-// 查询代价是每级后缀一次二分：qname 最多十来个标签，614k 条时每次二分约
-// 20 次比较，单次匹配仍是微秒级 —— 相对一次上游查询完全可以忽略。
+// 全局层用排序数组 + 二分，个人层按哈希分桶压紧存储（见 personal_suffix.go）。
 //
 // 语义与原来的 trie 保持一致：插入 ads.example 后，
 // ads.example 与 sub.ads.example 都命中（末尾标签逐级剥离后比对）。
 type suffixSet struct {
-	// sorted 是去重并排序后的域名（小写、无尾点）。
+	// 全局订阅和超出偏移量范围的个人订阅保留排序字符串数组。
 	sorted []string
+	// 个人订阅的第 i 个桶占用 data[offsets[i]:offsets[i+1]]。
+	data    string
+	offsets []uint32
 	// size 是去重后的条目数，用于 UI 展示与统计。
 	size int
 }
@@ -103,12 +104,12 @@ func (s *suffixSet) finish() {
 // qtype 参数是为了和 trie 的签名保持一致（订阅层不区分记录类型），
 // 这里忽略它。
 func (s *suffixSet) lookup(domain string, _ uint16) (bool, []dns.RR, string) {
-	if s == nil || len(s.sorted) == 0 || domain == "" {
+	if s == nil || s.size == 0 || domain == "" {
 		return false, nil, ""
 	}
 	d := domain
 	for {
-		if i := sort.SearchStrings(s.sorted, d); i < len(s.sorted) && s.sorted[i] == d {
+		if s.contains(d) {
 			return true, nil, ""
 		}
 		dot := strings.IndexByte(d, '.')

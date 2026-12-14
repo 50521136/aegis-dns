@@ -50,6 +50,10 @@ func Publish(ctx context.Context, st *store.Store, path string, version int64, c
 }
 
 func publish(ctx context.Context, st *store.Store, path string, version int64, changed []string, prev *Index, base *os.File) (*Index, error) {
+	pending, err := st.PendingSubscriptionPublishes(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("读取待发布订阅变更失败: %w", err)
+	}
 	s, err := metadata(ctx, st, version, changed)
 	if err != nil {
 		return nil, err
@@ -78,7 +82,9 @@ func publish(ctx context.Context, st *store.Store, path string, version int64, c
 		}
 		key := sha256.Sum256(data)
 		next.parts[u.UserID] = part{meta: key}
-		if prev != nil && !dirty[u.UserID] && prev.parts[u.UserID].meta != key {
+		// Independent SQLite writers can mark an owner pending without bumping sub_revision.
+		_, pendingOwner := pending[u.UserID]
+		if prev != nil && !dirty[u.UserID] && (pendingOwner || prev.parts[u.UserID].meta != key) {
 			dirty[u.UserID] = true
 			s.ChangedUsers = append(s.ChangedUsers, u.UserID)
 		}
@@ -174,6 +180,9 @@ func publish(ctx context.Context, st *store.Store, path string, version int64, c
 	})
 	if err != nil {
 		return nil, err
+	}
+	if err := st.AcknowledgeSubscriptionPublishes(ctx, pending); err != nil {
+		return nil, fmt.Errorf("确认订阅快照已持久化失败: %w", err)
 	}
 	return next, nil
 }

@@ -2,9 +2,11 @@ package subsub
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
-	"sort"
+	"maps"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -101,6 +103,19 @@ func (m *Manager) refresh(ctx context.Context, sub *model.Subscription, force bo
 
 	start := time.Now()
 	res := &RefreshResult{SubID: sub.ID}
+	// 任何一步失败都保留上次成功的条目数和条件请求头，确保下一次可以重试。
+	recordFailure := func(err error) int {
+		res.LastStatus = DescribeStatus(err)
+		res.FetchedAt = time.Now().Unix()
+		res.DurationMS = time.Since(start).Milliseconds()
+		count, failures, uerr := m.st.RecordSubFailure(ctx, sub.ID, res.LastStatus, res.FetchedAt)
+		if uerr != nil {
+			m.log.Warn("更新订阅状态失败", "sub", sub.ID, "err", uerr)
+			count, failures = sub.LastCount, sub.FailCount+1
+		}
+		res.LastCount = count
+		return failures
+	}
 
 	etag, lastMod := sub.LastETag, sub.LastModified
 	if force {
@@ -117,6 +132,13 @@ func (m *Manager) refresh(ctx context.Context, sub *model.Subscription, force bo
 	if sess != nil && !force {
 		canonKey = CanonicalURL(sub.URL)
 	}
+	var fetchKey string
+	if canonKey != "" {
+		// Different validators can produce different 304/200 results even for
+		// the same source. Share only equivalent conditional requests; a 304
+		// received by a subscriber without prior content is fetched again below.
+		fetchKey = canonKey + "\x00" + etag + "\x00" + lastMod
+	}
 
 	var fr *FetchResult
 	var err error
@@ -125,27 +147,39 @@ func (m *Manager) refresh(ctx context.Context, sub *model.Subscription, force bo
 	if sub.TimeoutSec > 0 {
 		subTimeout = time.Duration(sub.TimeoutSec) * time.Second
 	}
-	if canonKey != "" {
-		fr, err = sess.fetch.do(canonKey, func() (*FetchResult, error) {
+	if fetchKey != "" {
+		fr, err = sess.fetch.do(fetchKey, func() (*FetchResult, error) {
 			return m.fetcher.FetchTimeout(ctx, sub.URL, etag, lastMod, subTimeout)
 		})
 	} else {
 		fr, err = m.fetcher.FetchTimeout(ctx, sub.URL, etag, lastMod, subTimeout)
 	}
 	if err != nil {
-		status := DescribeStatus(err)
-		// 保留旧条目：只更新状态与失败计数（文档 6.4 核心原则）。
-		failCount := sub.FailCount + 1
-		if uerr := m.st.UpdateSubStatus(ctx, sub.ID, sub.LastETag, sub.LastModified, status, time.Now().Unix(), sub.LastCount, failCount); uerr != nil {
-			m.log.Warn("更新订阅状态失败", "sub", sub.ID, "err", uerr)
-		}
-		res.LastStatus = status
-		res.LastCount = sub.LastCount
-		res.DurationMS = time.Since(start).Milliseconds()
-		m.log.Warn("订阅刷新失败，保留旧规则", "sub", sub.ID, "url", sub.URL, "err", err, "fail_count", failCount)
+		failures := recordFailure(err)
+		m.log.Warn("订阅刷新失败，保留旧规则", "sub", sub.ID, "url", sub.URL, "err", err, "fail_count", failures)
 		return res, fmt.Errorf("刷新订阅失败: %w", err)
 	}
 
+	if fr.NotModified {
+		hasContent, contentErr := m.st.HasSubContent(ctx, sub.ID)
+		if contentErr != nil {
+			recordFailure(contentErr)
+			return nil, fmt.Errorf("确认订阅已有内容失败: %w", contentErr)
+		}
+		if !hasContent {
+			// A 304 cannot initialize a subscriber that never received the body.
+			fr, err = m.fetcher.FetchTimeout(ctx, sub.URL, "", "", subTimeout)
+			if err != nil {
+				recordFailure(err)
+				return res, fmt.Errorf("订阅缺少可复用内容且完整拉取失败: %w", err)
+			}
+			if fr.NotModified {
+				err = fmt.Errorf("订阅源无条件请求仍返回 HTTP 304")
+				recordFailure(err)
+				return res, err
+			}
+		}
+	}
 	if fr.NotModified {
 		res.NotModified = true
 		// 304 时**保留原有的 ok 后缀**，不要一律写成 "ok"。
@@ -167,84 +201,54 @@ func (m *Manager) refresh(ctx context.Context, sub *model.Subscription, force bo
 			m.log.Warn("更新订阅状态失败", "sub", sub.ID, "err", uerr)
 		}
 		m.log.Debug("订阅未变更（304）", "sub", sub.ID)
+		m.publishIfPending(ctx, sub)
 		return res, nil
 	}
 
-	// 解析结果同样按「等价键 + 列表类型」共享：24 万条列表里跑一遍
+	// 解析结果同样按「实际响应 + 格式 + 列表类型」共享：24 万条列表里跑一遍
 	// `||domain^` 正则并不便宜，同组第二份没必要重跑。
 	var parsed *ParseResult
 	if canonKey != "" {
-		if cached, ok := sess.parse.get(sessionKey(canonKey, sub.ListType)); ok {
+		key := parseKey{fr, sub.Format, sub.ListType}
+		if cached, ok := sess.parse.get(key); ok {
 			parsed = cached
 		} else {
 			parsed, err = Parse(fr.Content, Format(sub.Format), sub.ListType)
 			if err == nil {
-				sess.parse.put(sessionKey(canonKey, sub.ListType), parsed)
+				sess.parse.put(key, parsed)
 			}
 		}
 	} else {
 		parsed, err = Parse(fr.Content, Format(sub.Format), sub.ListType)
 	}
 	if err != nil {
-		status := DescribeStatus(err)
-		failCount := sub.FailCount + 1
-		if uerr := m.st.UpdateSubStatus(ctx, sub.ID, sub.LastETag, sub.LastModified, status, time.Now().Unix(), sub.LastCount, failCount); uerr != nil {
-			m.log.Warn("更新订阅状态失败", "sub", sub.ID, "err", uerr)
-		}
-		res.LastStatus = status
-		res.LastCount = sub.LastCount
-		res.DurationMS = time.Since(start).Milliseconds()
+		recordFailure(err)
 		m.log.Warn("订阅解析失败，保留旧规则", "sub", sub.ID, "err", err)
 		return res, err
 	}
 
-	block, allow := SplitByKind(parsed.Entries)
-	kind := "block"
-	domains := block
-	if sub.ListType == model.ListAllow {
-		kind = "allow"
-		domains = allow
+	mixed := parsed.Entries
+	if set, serr := m.st.GetSettings(ctx); serr == nil && set.MaxSubEntries > 0 && len(mixed) > set.MaxSubEntries {
+		primary := "block"
+		if sub.ListType == model.ListAllow {
+			primary = "allow"
+		}
+		mixed = limitPrimary(mixed, primary, set.MaxSubEntries)
+		if dropped := len(parsed.Entries) - len(mixed); dropped > 0 {
+			m.log.Warn("订阅条目超过上限，已截断", "sub", sub.ID, "url", sub.URL,
+				"got", set.MaxSubEntries+dropped, "limit", set.MaxSubEntries)
+		}
 	}
 
-	// 条目上限：一次订阅拉进来 23 万条是常态，而这些条目会被**按用户压平**进
-	// 快照，几个用户订同一份就成倍膨胀。超限时截断并告警，而不是拒绝整份订阅 ——
-	// 截断至少还能提供前 N 条防护，拒绝等于用户什么都没得到。
-	//
-	// 截断只作用在「主导类别」上；例外条目（另一种类别）全部保留 ——
-	// 例外通常只有几十上百条，砍掉它们会让本该放行的域名被拦，
-	// 比多占几 KB 严重得多。
-	if set, serr := m.st.GetSettings(ctx); serr == nil && set.MaxSubEntries > 0 && len(domains) > set.MaxSubEntries {
-		m.log.Warn("订阅条目超过上限，已截断",
-			"sub", sub.ID, "url", sub.URL,
-			"got", len(domains), "limit", set.MaxSubEntries)
-		domains = domains[:set.MaxSubEntries]
-	}
-
-	// 一份订阅里可以同时有 block 与 allow：AdBlock 语法用 `@@||domain^`
-	// 表达白名单例外，公共列表里很常见（报障的那份有 3002 条）。
-	// 旧实现按单一 kind 整批写入，`@@` 条目被静默丢弃 —— 用户写了放行却
-	// 仍被拦，而状态显示 ok。这里改成混合写入，两种类别都保留。
-	primary, secondary := domains, allow
-	primaryKind, secondaryKind := "block", "allow"
-	if kind == "allow" {
-		primary, secondary = domains, block
-		primaryKind, secondaryKind = "allow", "block"
-	}
-	mixed := make([]store.SubEntry, 0, len(primary)+len(secondary))
-	for _, d := range primary {
-		mixed = append(mixed, store.SubEntry{Domain: d, Kind: primaryKind})
-	}
-	for _, d := range secondary {
-		mixed = append(mixed, store.SubEntry{Domain: d, Kind: secondaryKind})
-	}
-
-	if err := m.st.ReplaceSubEntriesMixed(ctx, sub.ID, mixed); err != nil {
-		res.LastStatus = DescribeStatus(err)
-		res.DurationMS = time.Since(start).Milliseconds()
+	changed, err := m.st.ReplaceSubEntriesMixedIfChanged(ctx, sub.ID, mixed)
+	if err != nil {
+		recordFailure(err)
 		return res, fmt.Errorf("写入订阅条目失败: %w", err)
 	}
 
-	count, _ := m.st.CountSubEntries(ctx, sub.ID)
+	// Parse 已按域名去重，截断后可直接得到有效条数，无需再扫描条目表。
+	count := len(mixed)
+	res.NotModified = !changed
 	now := time.Now().Unix()
 	// 有降级时把数字写进状态：这份源是靠把 $dnsrewrite 降级成拦/放才生效的，
 	// 状态里不体现的话，排查「为什么某条规则没按改写生效」时无从下手。
@@ -274,6 +278,7 @@ func (m *Manager) refresh(ctx context.Context, sub *model.Subscription, force bo
 	m.log.Info("订阅已刷新",
 		"sub", sub.ID,
 		"url", sub.URL,
+		"changed", changed,
 		"entries", count,
 		"skipped", parsed.Skipped,
 		"rewrite_downgraded", parsed.RewriteDowngraded,
@@ -283,44 +288,103 @@ func (m *Manager) refresh(ctx context.Context, sub *model.Subscription, force bo
 		"took_ms", res.DurationMS,
 	)
 
-	if m.onChanged != nil {
+	if changed && m.onChanged != nil {
 		m.onChanged(ctx, sub.UserID, sub.IsGlobal)
+	} else {
+		m.publishIfPending(ctx, sub)
 	}
 	return res, nil
 }
 
-// RefreshAll 刷新全部启用订阅，返回成功与失败计数。
-//
-// 一轮刷新共享一个 session：内容等价的订阅只下载、只解析一次。
-// 顺序按等价键排序，让同组订阅挨在一起 —— 否则第一份拉完之后
-// 缓存还在，但第二份要等几百个订阅之后才轮到，结果一样，只是
-// 内存里多留一会儿。
-func (m *Manager) RefreshAll(ctx context.Context) (refreshed, failed int) {
-	subs, err := m.st.AllEnabledSubs(ctx)
+func (m *Manager) publishIfPending(ctx context.Context, sub *model.Subscription) {
+	pending, err := m.st.SubscriptionPublishPending(ctx, sub.UserID, sub.IsGlobal)
 	if err != nil {
-		m.log.Error("读取启用订阅失败", "err", err)
-		return 0, 0
+		m.log.Warn("检查待发布订阅快照失败", "sub", sub.ID, "err", err)
+		return
 	}
-	sort.SliceStable(subs, func(i, j int) bool {
-		return CanonicalURL(subs[i].URL) < CanonicalURL(subs[j].URL)
-	})
+	if pending && m.onChanged != nil {
+		m.onChanged(ctx, sub.UserID, sub.IsGlobal)
+	}
+}
 
-	sess := newRefreshSession()
-	for _, sub := range subs {
-		select {
-		case <-ctx.Done():
-			return refreshed, failed
-		default:
-		}
-		if _, err := m.refresh(ctx, sub, false, sess); err != nil {
-			failed++
+// limitPrimary 只限制主类，保留所有例外（例如拦截列表中的 @@ 放行）。
+// 先取到首个超限条目之前的只读前缀，尾部仍有例外时才分配新数组，
+// 避免覆盖同组其他订阅复用的解析结果。
+func limitPrimary(entries []Entry, primary string, limit int) []Entry {
+	for i, e := range entries {
+		if e.Kind != primary {
 			continue
 		}
-		refreshed++
+		if limit > 0 {
+			limit--
+			continue
+		}
+		out := entries[:i:i]
+		for _, extra := range entries[i+1:] {
+			if extra.Kind != primary {
+				out = append(out, extra)
+			}
+		}
+		return out
 	}
-	if shared := sess.fetch.savedFetches; shared > 0 {
+	return entries
+}
+
+// refreshGroups 只保留分组后的 ID。下载和解析缓存的生命周期限于同一来源，
+// 组内任务结束后即可回收，避免整轮保留所有订阅的正文和规则。
+func (m *Manager) refreshGroups(ctx context.Context) ([][]string, int) {
+	bySource := make(map[string][]string)
+	total := 0
+	err := m.st.WalkEnabledSubSources(ctx, func(id, url string) {
+		key := CanonicalURL(url)
+		bySource[key] = append(bySource[key], id)
+		total++
+	})
+	if err != nil {
+		m.log.Error("读取启用订阅失败", "err", err)
+		return nil, 0
+	}
+	groups := make([][]string, 0, len(bySource))
+	for _, key := range slices.Sorted(maps.Keys(bySource)) {
+		groups = append(groups, bySource[key])
+	}
+	return groups, total
+}
+
+func (m *Manager) refreshByID(ctx context.Context, sid string, sess *refreshSession) (*RefreshResult, error) {
+	sub, err := m.st.GetSubByID(ctx, sid)
+	if errors.Is(err, store.ErrNotFound) || (err == nil && !sub.Enabled) {
+		return nil, nil // 排队期间已被删除或停用。
+	}
+	if err != nil {
+		m.log.Warn("读取订阅失败", "sub", sid, "err", err)
+		return nil, err
+	}
+	return m.refresh(ctx, sub, false, sess)
+}
+
+// RefreshAll 刷新全部启用订阅，返回成功与失败计数。
+func (m *Manager) RefreshAll(ctx context.Context) (refreshed, failed int) {
+	start := time.Now()
+	groups, _ := m.refreshGroups(ctx)
+	shared := 0
+	for _, ids := range groups {
+		sess := newRefreshSession()
+		for _, sid := range ids {
+			if ctx.Err() != nil {
+				return refreshed, failed
+			}
+			if res, err := m.refreshByID(ctx, sid, sess); err != nil {
+				failed++
+			} else if res != nil {
+				refreshed++
+			}
+		}
+		shared += sess.fetch.savedFetches
+	}
+	if shared > 0 {
 		m.log.Info("订阅刷新去重生效", "省掉的重复拉取", shared,
-			"耗时", time.Since(sess.start).String())
+			"耗时", time.Since(start).String())
 	}
 	return refreshed, failed
 }
@@ -438,75 +502,72 @@ func (s *Scheduler) Run(ctx context.Context) {
 
 // runSpread 把这一轮的所有订阅摊到 jitter 窗口内陆续刷新。
 //
-// 关键点：**不能**简单地「每个订阅 sleep 固定间隔」然后串行跑 ——
-// 单次刷新本身可能耗时几十秒（大列表），固定间隔完全无法保证摊开效果。
-// 这里的做法是按窗口把启动时刻预先算好，每个订阅在自己的时刻由一个
-// 独立的 goroutine 发起，并发度由 Manager.sem（4）兜住。
+// 按绝对时刻派发，限制作业数。尚未到期的任务只保留 ID，无需各占一个
+// goroutine、定时器和完整订阅对象。
 func (s *Scheduler) runSpread(ctx context.Context) {
-	subs, err := s.mgr.st.AllEnabledSubs(ctx)
-	if err != nil {
-		s.log.Error("读取启用订阅失败", "err", err)
+	groups, total := s.mgr.refreshGroups(ctx)
+	if total == 0 {
 		return
 	}
-	if len(subs) == 0 {
-		return
-	}
-	// 按等价键排序，让同组订阅的启动时刻相邻 —— 同组第二份大概率
-	// 还能命中拉取缓存（缓存只在一轮内有效）。
-	sort.SliceStable(subs, func(i, j int) bool {
-		return CanonicalURL(subs[i].URL) < CanonicalURL(subs[j].URL)
-	})
 
 	window := s.jitter
 	if window <= 0 {
 		window = time.Minute
 	}
-	step := window / time.Duration(len(subs))
-	if step < time.Second {
-		step = time.Second
-	}
-
-	sess := newRefreshSession()
+	step := max(time.Second, window/time.Duration(total))
+	next := time.Now()
+	workers := make(chan struct{}, cap(s.mgr.sem))
 	var (
-		wg                sync.WaitGroup
-		mu                sync.Mutex
-		refreshed, failed int
+		wg                        sync.WaitGroup
+		mu                        sync.Mutex
+		refreshed, failed, shared int
 	)
 
-	for i, sub := range subs {
-		// 第 i 个订阅在 i*step 之后开始。
-		delay := time.Duration(i) * step
-		wg.Add(1)
-		go func(sub *model.Subscription, delay time.Duration) {
-			defer wg.Done()
-			if delay > 0 {
+scheduling:
+	for _, ids := range groups {
+		sess := newRefreshSession()
+		remaining := len(ids)
+		for _, sid := range ids {
+			if delay := time.Until(next); delay > 0 {
 				t := time.NewTimer(delay)
-				defer t.Stop()
 				select {
 				case <-ctx.Done():
-					return
+					t.Stop()
+					break scheduling
 				case <-t.C:
 				}
 			}
-			// 每个订阅用自己的超时预算，互不影响。
-			rctx, cancel := context.WithTimeout(ctx, refreshBudget)
-			defer cancel()
-			_, err := s.mgr.refresh(rctx, sub, false, sess)
-			mu.Lock()
-			if err != nil {
-				failed++
-			} else {
-				refreshed++
+			next = next.Add(step)
+			select {
+			case <-ctx.Done():
+				break scheduling
+			case workers <- struct{}{}:
 			}
-			mu.Unlock()
-		}(sub, delay)
+			wg.Go(func() {
+				defer func() { <-workers }()
+				rctx, cancel := context.WithTimeout(ctx, refreshBudget)
+				defer cancel()
+				res, err := s.mgr.refreshByID(rctx, sid, sess)
+				mu.Lock()
+				defer mu.Unlock()
+				if err != nil {
+					failed++
+				} else if res != nil {
+					refreshed++
+				}
+				remaining--
+				if remaining == 0 {
+					shared += sess.fetch.savedFetches
+				}
+			})
+		}
 	}
 	wg.Wait()
 
 	s.log.Info("订阅定时刷新完成",
 		"refreshed", refreshed, "failed", failed,
 		"摊开窗口", window.String(),
-		"省掉的重复拉取", sess.fetch.savedFetches)
+		"省掉的重复拉取", shared)
 }
 
 // pick 返回第一个非空值。

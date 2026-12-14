@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/50521136/aegis-dns/server/internal/rules"
+	"github.com/50521136/aegis-dns/server/internal/store"
 )
 
 // Format 是订阅源的格式。
@@ -25,12 +26,8 @@ const (
 	FormatDomain  Format = "domain"
 )
 
-// Entry 是从订阅里解析出的一条域名。
-type Entry struct {
-	Domain string
-	// Kind 为 block 或 allow。
-	Kind string
-}
+// Entry 直接沿用入库格式，刷新时可以只读共享解析结果。
+type Entry = store.SubEntry
 
 // ParseResult 是解析结果。
 type ParseResult struct {

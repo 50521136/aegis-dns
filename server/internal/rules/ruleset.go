@@ -30,9 +30,7 @@ type RuleSet struct {
 	// 曾经是每个用户各建一份，3 个用户就是 3 份 62 万条，
 	// 用户数一多内存就线性爆炸。共享后无论多少租户都只有一份。
 	global *GlobalLayer
-	// 优先级 7~10 是订阅层：条目动辄几十万，用排序数组而不是 trie。
-	// trie 每节点一个 map，六十万域名要吃到 640MB（线上因此 OOM），
-	// 排序数组同样的数据只要约 40MB。见 suffixset.go。
+	// 优先级 7~10 是订阅层。个人字面域名集合压紧后只读，可跨规则集共享。
 	//
 	// 优先级 7：用户自己的订阅 allowlist
 	subAllow *suffixSet
@@ -110,9 +108,6 @@ func Build(l Layers) (*RuleSet, error) {
 		userRewrite: newTrie(),
 		userBlock:   newTrie(),
 
-		subAllow: newSuffixSet(),
-		subBlock: newSuffixSet(),
-
 		subWildAllow: newGlobSet(),
 		subWildBlock: newGlobSet(),
 	}
@@ -124,8 +119,8 @@ func Build(l Layers) (*RuleSet, error) {
 	// 两个集合各自跳过不属于自己的条目，直接消费原始切片。
 	// 不再先拆成 literal/glob 两个临时切片，避免大订阅列表产生一份
 	// 数百万个字符串头的额外峰值。
-	rs.subAllow.add(l.SubAllow)
-	rs.subBlock.add(l.SubBlock)
+	rs.subAllow = personalSuffixes(l.SubAllow)
+	rs.subBlock = personalSuffixes(l.SubBlock)
 	rs.subWildAllow.add(l.SubAllow)
 	rs.subWildBlock.add(l.SubBlock)
 
@@ -133,10 +128,6 @@ func Build(l Layers) (*RuleSet, error) {
 		rs.global = BuildGlobal(l.Global)
 	}
 
-	// 订阅层收尾：去重 + 排序。必须在返回前做，否则查询会走未排序数组，
-	// 二分结果无意义。
-	rs.subAllow.finish()
-	rs.subBlock.finish()
 	rs.subWildAllow.finish()
 	rs.subWildBlock.finish()
 

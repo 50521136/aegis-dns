@@ -2,7 +2,7 @@
 //
 // 设计目标（文档 4.1 Stage 5 / 风险 R9）：
 //   - 多上游：优先用第一个（主），失败时并发竞速其余作为 fallback；
-//   - 超时可控：单上游 3s、整体受调用方 ctx 约束；
+//   - 超时可控：单上游超时见 PerUpstreamTimeout，整体受调用方 ctx 约束；
 //   - 池化：同一组上游地址复用同一个 Pool，避免每次查询重建连接。
 package resolver
 
@@ -10,8 +10,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net"
-	"net/netip"
+	"log/slog"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -89,24 +88,38 @@ func newPool(addrs []string, bootstrap []string, timeout time.Duration) (*Pool, 
 		// 不设的话 dnsproxy 用 slog.Default，会把 context canceled 记成 ERROR。
 		Logger: upstreamLogger(nil),
 	}
-	// 引导解析器：DoH/DoT 上游要先解析主机名才能连。
-	// 不给的话 dnsproxy 会走系统解析器，容器/最小化系统里常常没有可用解析器，
-	// 表现就是「上游配好了却全部超时」，而且日志里只说解析失败，看不出缺引导。
-	if br := bootstrapResolver(bootstrap); br != nil {
-		opts.Bootstrap = br
-	}
+	br := bootstrapResolver(bootstrap)
 	p := &Pool{addrs: normalizeAddrs(addrs), timeout: timeout}
+	var rejected error
 	for _, a := range p.addrs {
-		u, err := upstream.AddressToUpstream(a, opts)
+		if err := validateStampPinnedLoopback(a); err != nil {
+			// 只跳过当前地址，其他可用上游仍可正常参与查询。
+			rejected = err
+			continue
+		}
+		// dnsproxy 解析 DNS stamp 时可能改写 Bootstrap，每个上游独立持有选项。
+		endpoint := opts.Clone()
+		lookup := br
+		scheme, _, _ := strings.Cut(a, "://")
+		lookup.allowLoopback = strings.EqualFold(scheme, "udp") || strings.EqualFold(scheme, "tcp")
+		endpoint.Bootstrap = lookup
+		u, err := upstream.AddressToUpstream(a, endpoint)
 		if err != nil {
 			// 单个上游不可用（例如域名解析不了）不应让整池失败：
 			// 保留其余可用上游，符合文档 P4 优雅降级。
 			continue
 		}
+		// Address 会进入查询日志。只在建池时处理，保留实际拨号地址和 TLS 配置。
+		if source := safeSource(u.Address()); source != u.Address() {
+			u = &sourceUpstream{Upstream: u, source: source}
+		}
 		p.ups = append(p.ups, u)
 	}
 	if len(p.ups) == 0 {
-		return nil, fmt.Errorf("没有任何可用的上游 DNS（尝试过 %v）", p.addrs)
+		if rejected != nil {
+			return nil, rejected
+		}
+		return nil, fmt.Errorf("没有任何可用的上游 DNS（尝试了 %d 个地址）", len(p.addrs))
 	}
 	// scores 必须与 ups 一一对应，fastest 模式按下标取用。
 	p.scores = make([]*upstreamScore, len(p.ups))
@@ -193,7 +206,7 @@ const HedgeDelay = 300 * time.Millisecond
 //
 // 策略（Happy Eyeballs 思路）：
 //  1. 先只问主上游 —— 正常情况下只有一次上游请求，省流量；
-//  2. 700ms 内没答，或主上游直接报错，就把其余上游全部并发拉起来竞速；
+//  2. HedgeDelay 内没答，或主上游直接报错，就按并发上限启动其余上游竞速；
 //  3. 第一个成功的应答胜出，其余请求立即取消。
 //
 // 不用「主上游等满 3s 超时再切」的原因：那会让每一次查询在主上游故障时
@@ -272,17 +285,10 @@ func (p *Pool) dispatch(ctx context.Context, ups []upstream.Upstream, req *dns.M
 // 备用上游永远不会上场 —— 线上实测 4830 次查询备用只接到 8 次。
 // 想真正用上备用请选 parallel 或 load_balance。
 func (p *Pool) exchangeHedge(ctx context.Context, ups []upstream.Upstream, req *dns.Msg) (*dns.Msg, string, error) {
-	type result struct {
-		resp    *dns.Msg
-		src     string
-		err     error
-		idx     int
-		started bool
-	}
 	raceCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
-	ch := make(chan result, len(ups))
+	ch := make(chan exchangeResult, len(ups))
 	launched := 0
 	pending := 0
 	active := 0
@@ -292,13 +298,13 @@ func (p *Pool) exchangeHedge(ctx context.Context, ups []upstream.Upstream, req *
 		launched++
 		pending++
 		if p.inCooldown(idx) {
-			ch <- result{src: u.Address(), err: cooldownError, idx: idx}
+			ch <- exchangeResult{src: u.Address(), err: cooldownError}
 			return
 		}
 		active++
 		go func(idx int, u upstream.Upstream) {
 			r, e := p.exchangeOneTracked(raceCtx, idx, u, req)
-			ch <- result{resp: r, src: u.Address(), err: e, idx: idx, started: true}
+			ch <- exchangeResult{resp: r, src: u.Address(), err: e, started: true}
 		}(idx, u)
 	}
 	launchRemaining := func() {
@@ -311,20 +317,16 @@ func (p *Pool) exchangeHedge(ctx context.Context, ups []upstream.Upstream, req *
 
 	hedge := time.NewTimer(HedgeDelay)
 	defer hedge.Stop()
-	hedged := false
 
 	var lastErr error
-	var servfail *result
+	var servfail *exchangeResult
 	for {
 		select {
 		case <-ctx.Done():
 			return nil, "", ctx.Err()
 
 		case <-hedge.C:
-			if !hedged {
-				hedged = true
-				launchRemaining()
-			}
+			launchRemaining()
 
 		case r := <-ch:
 			pending--
@@ -346,16 +348,9 @@ func (p *Pool) exchangeHedge(ctx context.Context, ups []upstream.Upstream, req *
 			if r.err != nil {
 				lastErr = r.err
 			}
-			// 主上游失败：不必等 hedge 计时器，立刻把其余上游拉起来。
-			if !hedged {
-				hedged = true
-				launchRemaining()
-			}
+			// 每次失败都立即补足空位，不能让仍在等待的慢上游阻塞后续候选。
+			launchRemaining()
 			if pending == 0 {
-				if launched < len(ups) {
-					launchRemaining()
-					continue
-				}
 				if servfail != nil {
 					return servfail.resp, servfail.src, nil
 				}
@@ -384,11 +379,7 @@ func (p *Pool) exchangeOne(ctx context.Context, u upstream.Upstream, req *dns.Ms
 	// 会产生数据竞争（Exchange 会改写 Msg.Id）。
 	q := req.Copy()
 
-	resp, err := u.Exchange(ctx, q)
-	if err != nil {
-		return nil, fmt.Errorf("上游 %s 失败: %w", u.Address(), err)
-	}
-	return resp, nil
+	return u.Exchange(ctx, q)
 }
 
 func (p *Pool) exchangeOneTracked(ctx context.Context, idx int, u upstream.Upstream, req *dns.Msg) (*dns.Msg, error) {
@@ -399,16 +390,20 @@ func (p *Pool) exchangeOneTracked(ctx context.Context, idx int, u upstream.Upstr
 	resp, err := p.exchangeOne(ctx, u, req)
 	if err == nil && resp != nil {
 		if resp.Rcode == dns.RcodeServerFailure {
-			p.recordFailure(idx)
+			p.recordFailure(idx, "SERVFAIL")
 			return resp, nil
 		}
-		if idx >= 0 && idx < len(p.scores) {
-			p.scores[idx].observe(time.Since(started).Microseconds())
+		if idx >= 0 && idx < len(p.scores) && p.scores[idx].observe(time.Since(started).Microseconds()) {
+			slog.Info("上游已恢复", "upstream_index", idx+1)
 		}
 		return resp, nil
 	}
-	if err != nil && ctx.Err() == nil {
-		p.recordFailure(idx)
+	if err != nil {
+		reason := failureReason(err)
+		if ctx.Err() == nil {
+			p.recordFailure(idx, reason)
+		}
+		return nil, &exchangeError{index: idx + 1, reason: reason, cause: err}
 	}
 	return resp, err
 }
@@ -417,13 +412,16 @@ func (p *Pool) inCooldown(idx int) bool {
 	return idx >= 0 && idx < len(p.scores) && time.Now().UnixNano() < p.scores[idx].cooldownUntil.Load()
 }
 
-func (p *Pool) recordFailure(idx int) {
+func (p *Pool) recordFailure(idx int, reason string) {
 	if idx < 0 || idx >= len(p.scores) {
 		return
 	}
 	s := p.scores[idx]
-	if s.failures.Add(1) >= failureThreshold {
+	if n := s.failures.Add(1); n >= failureThreshold {
 		s.cooldownUntil.Store(time.Now().Add(upstreamCooldown).UnixNano())
+		if n == failureThreshold {
+			slog.Warn("上游进入冷却", "upstream_index", idx+1, "reason", reason, "cooldown", upstreamCooldown)
+		}
 	}
 }
 
@@ -691,42 +689,4 @@ func (c *Cache) Close() error {
 	}
 	c.refs = map[string]int{}
 	return errors.Join(errs...)
-}
-
-// bootstrapResolver 用配置里的引导 DNS 服务器解析上游主机名。
-//
-// 这里绝不能图省事用 upstream.StaticResolver —— 那个类型不是「要去问的
-// DNS 服务器」，而是**静态的主机名→IP 映射**：它会把任意主机名都解析成
-// 列表里给的那几个地址。实测踩过这个坑：配 [223.5.5.5] 时「能通」纯属巧合
-// （223.5.5.5 恰好就是 dns.alidns.com 的 IP），配 [119.29.29.29] 时就去连
-// 119.29.29.29:443 然后超时，表现为「上游配好了却全部失败」。
-//
-// 正确做法是给一个真正的解析器：net.Resolver 配上自定义 Dial，把查询打到
-// 引导服务器上。net.Resolver 本身实现了 dnsproxy 的 Resolver 接口。
-//
-// 只接受 IP 字面量：用域名或 DoH 地址做引导是循环依赖。
-func bootstrapResolver(addrs []string) upstream.Resolver {
-	server := ""
-	for _, a := range addrs {
-		a = strings.TrimSpace(a)
-		if host, _, err := net.SplitHostPort(a); err == nil {
-			a = host
-		}
-		if ip, err := netip.ParseAddr(a); err == nil && !ip.IsUnspecified() {
-			server = ip.String()
-			break
-		}
-	}
-	if server == "" {
-		return nil
-	}
-	addr := net.JoinHostPort(server, "53")
-	return &net.Resolver{
-		PreferGo: true,
-		Dial: func(ctx context.Context, network, _ string) (net.Conn, error) {
-			// 固定走 udp：引导只查 A/AAAA，TCP 回退由 Go 解析器自己处理。
-			d := &net.Dialer{Timeout: 5 * time.Second}
-			return d.DialContext(ctx, "udp", addr)
-		},
-	}
 }

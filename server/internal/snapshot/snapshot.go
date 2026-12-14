@@ -83,7 +83,7 @@ func atomicWrite(path string, write func(io.Writer) error) error {
 // metadata loads the small configuration rows. Subscription payloads are
 // materialized separately so publishing never needs all tenant lists at once.
 func metadata(ctx context.Context, st *store.Store, version int64, changedUsers []string) (*model.Snapshot, error) {
-	settings, err := st.GetSettings(ctx)
+	settings, err := st.SettingsForSnapshot(ctx)
 	if err != nil {
 		return nil, err
 	}

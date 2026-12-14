@@ -66,6 +66,12 @@ func newRecordingManager(t *testing.T, st *store.Store) (*Manager, func() []chan
 	calls := make([]changedCall, 0, 4)
 	m := NewManager(st, slog.New(slog.NewTextHandler(io.Discard, nil)),
 		func(_ context.Context, userID string, global bool) {
+			pending, err := st.PendingSubscriptionPublishes(context.Background())
+			if err != nil {
+				t.Errorf("读取待发布标记失败: %v", err)
+			} else if err := st.AcknowledgeSubscriptionPublishes(context.Background(), pending); err != nil {
+				t.Errorf("确认测试快照失败: %v", err)
+			}
 			mu.Lock()
 			defer mu.Unlock()
 			calls = append(calls, changedCall{userID: userID, global: global})

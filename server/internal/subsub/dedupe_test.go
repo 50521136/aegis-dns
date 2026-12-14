@@ -118,7 +118,8 @@ func TestFetchCacheSharesErrors(t *testing.T) {
 // 解析缓存的键必须带列表类型：同一份内容按 blocklist / allowlist
 // 解析结果不同，混用会串类别。
 func TestSessionKeyIncludesListType(t *testing.T) {
-	if sessionKey("gh:a/b@main/x.txt", "blocklist") == sessionKey("gh:a/b@main/x.txt", "allowlist") {
+	fr := &FetchResult{}
+	if (parseKey{fr, "auto", "blocklist"}) == (parseKey{fr, "auto", "allowlist"}) {
 		t.Fatal("不同 list_type 的解析缓存键不能相同")
 	}
 }

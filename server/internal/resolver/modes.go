@@ -40,8 +40,8 @@ type upstreamScore struct {
 	failures      atomic.Int32
 }
 
-// observe 记录一次应答耗时。
-func (s *upstreamScore) observe(us int64) {
+// observe 记录一次应答耗时，只有冷却后的首次成功返回 true。
+func (s *upstreamScore) observe(us int64) (recovered bool) {
 	const alpha = 8 // 权重 1/8，约等于最近 8 次的有效窗口
 	old := s.ewmaUS.Load()
 	if old == 0 {
@@ -51,7 +51,7 @@ func (s *upstreamScore) observe(us int64) {
 	}
 
 	s.failures.Store(0)
-	s.cooldownUntil.Store(0)
+	return s.cooldownUntil.Swap(0) != 0
 }
 
 // exchangeResult 是单个上游的应答结果。
