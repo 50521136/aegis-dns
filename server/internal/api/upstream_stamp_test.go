@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/50521136/aegis-dns/server/internal/model"
+	"github.com/AdguardTeam/dnsproxy/upstream"
 	"github.com/ameshkov/dnsstamps"
 	"github.com/miekg/dns"
 )
@@ -137,6 +138,58 @@ func TestDoHStampProbeUsesPinnedIPAndProvider(t *testing.T) {
 	}
 }
 
+func TestDoHStampProbeDefaultAuthority(t *testing.T) {
+	stamp := (&dnsstamps.ServerStamp{
+		Proto:         dnsstamps.StampProtoTypeDoH,
+		ServerAddrStr: "192.0.2.10:8443",
+		ProviderName:  "example.com",
+		Path:          "/edge/dns-query",
+	}).String()
+	production, err := upstream.AddressToUpstream(stamp, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer production.Close()
+	client := newProbeClient(stamp, nil, upstreamSelf{})
+	if client == nil {
+		t.Fatal("valid stamp skipped")
+	}
+	defer client.close()
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if got := "https://" + r.Host + r.URL.Path; got != production.Address() || r.TLS.ServerName != "example.com" {
+			t.Errorf("got %q with SNI %q, want %q with SNI example.com", got, r.TLS.ServerName, production.Address())
+		}
+		var query dns.Msg
+		wire, err := base64.RawURLEncoding.DecodeString(r.URL.Query().Get("dns"))
+		if err != nil || query.Unpack(wire) != nil {
+			t.Error("invalid probe query")
+			return
+		}
+		answer, err := new(dns.Msg).SetReply(&query).Pack()
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		w.Header().Set("Content-Type", "application/dns-message")
+		_, _ = w.Write(answer)
+	}))
+	defer server.Close()
+	// Route only the TCP connection to the local fixture, keeping the real
+	// request authority and normal certificate verification.
+	transport := client.http.Transport.(*http.Transport)
+	transport.TLSClientConfig = server.Client().Transport.(*http.Transport).TLSClientConfig.Clone()
+	transport.DialContext = func(ctx context.Context, network, address string) (net.Conn, error) {
+		if address != "example.com:443" {
+			t.Errorf("dial target = %q, want example.com:443", address)
+		}
+		return (&net.Dialer{}).DialContext(ctx, network, server.Listener.Addr().String())
+	}
+	query := new(dns.Msg).SetQuestion("www.example.com.", dns.TypeA)
+	if reply, received := client.exchangeHTTPS(t.Context(), query); !received || reply == nil || !reply.Response {
+		t.Fatal("no DNS reply from local TLS server")
+	}
+}
+
 func TestDoHStampProbeSkipsUnusableTargets(t *testing.T) {
 	self := upstreamSelf{
 		domains: []string{"own.example"},
@@ -156,6 +209,9 @@ func TestDoHStampProbeSkipsUnusableTargets(t *testing.T) {
 		{"own pinned listener", func(s *dnsstamps.ServerStamp) { s.ServerAddrStr = "192.0.2.20" }},
 		{"public provider on loopback", func(s *dnsstamps.ServerStamp) { s.ServerAddrStr = "127.0.0.1:8443" }},
 		{"unspecified pin", func(s *dnsstamps.ServerStamp) { s.ServerAddrStr = "0.0.0.0" }},
+		{"non-numeric pin port", func(s *dnsstamps.ServerStamp) { s.ServerAddrStr = "192.0.2.10:bad" }},
+		{"out-of-range pin port", func(s *dnsstamps.ServerStamp) { s.ServerAddrStr = "192.0.2.10:65536" }},
+		{"empty pin port", func(s *dnsstamps.ServerStamp) { s.ServerAddrStr = "[2001:db8::10]:" }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			stamp := valid

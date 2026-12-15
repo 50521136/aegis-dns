@@ -91,11 +91,13 @@ func dohProbeStamp(encoded *url.URL) (*url.URL, netip.Addr) {
 	if stamp.ServerAddrStr == "" {
 		return u, netip.Addr{}
 	}
-	// Like dnsproxy, use the stamp's IP for bootstrap and the provider's port
-	// for dialing. Keep the provider name in the URL for TLS and HTTP Host.
-	host, _, err := net.SplitHostPort(stamp.ServerAddrStr)
+	// Like dnsproxy, validate any address port before using only its IP for
+	// bootstrap. The provider still supplies the dial port and TLS/HTTP name.
+	host, port, err := net.SplitHostPort(stamp.ServerAddrStr)
 	if err != nil {
 		host = stamp.ServerAddrStr
+	} else if _, err := strconv.ParseUint(port, 10, 16); err != nil {
+		return nil, netip.Addr{}
 	}
 	ip, err := netip.ParseAddr(host)
 	if err != nil {
@@ -120,7 +122,8 @@ func newProbeClient(address string, bootstrap []string, self upstreamSelf) *prob
 		return nil
 	}
 	var pinnedIP netip.Addr
-	if u.Scheme == "sdns" {
+	isStamp := u.Scheme == "sdns"
+	if isStamp {
 		u, pinnedIP = dohProbeStamp(u)
 		if u == nil {
 			return nil
@@ -134,6 +137,10 @@ func newProbeClient(address string, bootstrap []string, self upstreamSelf) *prob
 	port := u.Port()
 	if port == "" {
 		port = defaultPort
+		if isStamp {
+			// Match dnsproxy's HTTP authority, including the default DoH port.
+			u.Host = net.JoinHostPort(u.Hostname(), port)
+		}
 	}
 	n, err := strconv.ParseUint(port, 10, 16)
 	if err != nil || n == 0 {
