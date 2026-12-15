@@ -17,6 +17,7 @@ import (
 
 	"github.com/50521136/aegis-dns/server/internal/config"
 	"github.com/50521136/aegis-dns/server/internal/resolver"
+	"github.com/ameshkov/dnsstamps"
 	"github.com/miekg/dns"
 )
 
@@ -67,9 +68,44 @@ type probeLookup interface {
 type probeClient struct {
 	endpoint *url.URL
 	port     string
+	pinnedIP netip.Addr
 	lookup   probeLookup
 	self     upstreamSelf
 	http     *http.Client
+}
+
+func dohProbeStamp(encoded *url.URL) (*url.URL, netip.Addr) {
+	stamp, err := dnsstamps.NewServerStampFromString(encoded.String())
+	// The monitor verifies normal HTTPS certificates. Do not silently discard a
+	// stamp's additional certificate-hash requirements or probe another protocol.
+	if err != nil || stamp.Proto != dnsstamps.StampProtoTypeDoH || len(stamp.Hashes) != 0 ||
+		strings.ContainsAny(stamp.ProviderName, "/?#@") ||
+		(stamp.Path != "" && !strings.HasPrefix(stamp.Path, "/")) {
+		return nil, netip.Addr{}
+	}
+	u, err := url.Parse("https://" + stamp.ProviderName)
+	if err != nil || u.Hostname() == "" {
+		return nil, netip.Addr{}
+	}
+	u.Path = stamp.Path
+	if stamp.ServerAddrStr == "" {
+		return u, netip.Addr{}
+	}
+	// Like dnsproxy, use the stamp's IP for bootstrap and the provider's port
+	// for dialing. Keep the provider name in the URL for TLS and HTTP Host.
+	host, _, err := net.SplitHostPort(stamp.ServerAddrStr)
+	if err != nil {
+		host = stamp.ServerAddrStr
+	}
+	ip, err := netip.ParseAddr(host)
+	if err != nil {
+		return nil, netip.Addr{}
+	}
+	target := ip.WithZone("").Unmap()
+	if target.IsUnspecified() || (target.IsLoopback() && !resolver.IsLocalBootstrapHost(u.Hostname())) {
+		return nil, netip.Addr{}
+	}
+	return u, ip
 }
 
 func newProbeClient(address string, bootstrap []string, self upstreamSelf) *probeClient {
@@ -82,6 +118,13 @@ func newProbeClient(address string, bootstrap []string, self upstreamSelf) *prob
 	u, err := url.Parse(address)
 	if err != nil || u.Hostname() == "" || u.Fragment != "" {
 		return nil
+	}
+	var pinnedIP netip.Addr
+	if u.Scheme == "sdns" {
+		u, pinnedIP = dohProbeStamp(u)
+		if u == nil {
+			return nil
+		}
 	}
 	defaultPorts := map[string]string{"udp": "53", "tcp": "53", "tls": "853", "https": "443"}
 	defaultPort, supported := defaultPorts[u.Scheme]
@@ -97,10 +140,10 @@ func newProbeClient(address string, bootstrap []string, self upstreamSelf) *prob
 		return nil
 	}
 	port = strconv.FormatUint(n, 10)
-	if self.blocksHost(u.Hostname(), port) {
+	if self.blocksHost(u.Hostname(), port) || (pinnedIP.IsValid() && self.blocksIP(pinnedIP, port)) {
 		return nil
 	}
-	p := &probeClient{endpoint: u, port: port, lookup: self.bootstrapResolver(bootstrap), self: self}
+	p := &probeClient{endpoint: u, port: port, pinnedIP: pinnedIP, lookup: self.bootstrapResolver(bootstrap), self: self}
 	if u.Scheme == "https" {
 		transport := &http.Transport{DialContext: p.dial, ForceAttemptHTTP2: true, TLSHandshakeTimeout: resolver.PerUpstreamTimeout,
 			IdleConnTimeout: 90 * time.Second, MaxIdleConns: 2, MaxResponseHeaderBytes: 32 << 10}
@@ -157,8 +200,13 @@ func (p *probeClient) dial(ctx context.Context, network, address string) (net.Co
 		return nil, errors.New("own DNS listener")
 	}
 	ip, err := netip.ParseAddr(host)
-	addresses := []netip.Addr{ip}
-	if err != nil {
+	var addresses []netip.Addr
+	switch {
+	case err == nil:
+		addresses = []netip.Addr{ip}
+	case p.pinnedIP.IsValid():
+		addresses = []netip.Addr{p.pinnedIP}
+	default:
 		addresses, err = p.lookup.LookupNetIP(ctx, "ip", host)
 		if err != nil {
 			return nil, err

@@ -49,7 +49,7 @@ func validateStampPinnedLoopback(addr string) error {
 	} else {
 		providerHost = strings.Trim(providerHost, "[]")
 	}
-	if providerHost != "" && localBootstrapHost(providerHost) {
+	if providerHost != "" && IsLocalBootstrapHost(providerHost) {
 		return nil
 	}
 

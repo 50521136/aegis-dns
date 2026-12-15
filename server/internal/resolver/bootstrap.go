@@ -55,8 +55,8 @@ func bootstrapResolver(addrs []string) bootstrapChain {
 	return chain
 }
 
-// 单标签本机服务、保留的本地域名和显式回环 IP 可以指向本机。
-func localBootstrapHost(host string) bool {
+// IsLocalBootstrapHost reports whether a resolver name can refer to a loopback service.
+func IsLocalBootstrapHost(host string) bool {
 	name := strings.ToLower(strings.TrimSuffix(host, "."))
 	if ip, err := netip.ParseAddr(name); err == nil {
 		return ip.Unmap().IsLoopback()
@@ -68,7 +68,7 @@ func localBootstrapHost(host string) bool {
 // LookupNetIP 只筛选引导结果，不改写上游 URL、TLS 主机名或用户查询的答案。
 // 字面量上游由 dnsproxy 直接拨号。私网地址可用于自建服务。
 func (b bootstrapChain) LookupNetIP(ctx context.Context, network, host string) ([]netip.Addr, error) {
-	local := b.allowLoopback || localBootstrapHost(host)
+	local := b.allowLoopback || IsLocalBootstrapHost(host)
 	deadline, ok := ctx.Deadline()
 	if !ok {
 		deadline = time.Now().Add(PerUpstreamTimeout)
