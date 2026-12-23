@@ -10,11 +10,22 @@ import (
 	"github.com/50521136/aegis-dns/server/internal/model"
 )
 
-// AndroidAppActivationResult describes the first Android activation of an account.
+// AndroidAppActivationResult describes account-level eligibility to manually claim.
 type AndroidAppActivationResult struct {
-	FirstUse    bool
-	BonusDays   int
-	MemberUntil int64
+	FirstUse        bool
+	ClaimAvailable  bool
+	AlreadyClaimed  bool
+	PermanentMember bool
+	BonusDays       int
+	MemberUntil     int64
+}
+
+type AndroidAppBonusClaimResult struct {
+	Claimed         bool
+	Granted         bool
+	PermanentMember bool
+	BonusDays       int
+	MemberUntil     int64
 }
 
 // AndroidAppVersionUsers is an aggregate, not a device- or user-level record.
@@ -31,54 +42,116 @@ type AndroidAppUsageStats struct {
 	Versions  []AndroidAppVersionUsers `json:"versions"`
 }
 
-// RecordAndroidAppUse records a heartbeat and atomically awards the first-use bonus.
-// 客户端的安装时间仅作为筛选条件，不是设备认证。服务端以账号为单位去重。
-func (s *Store) RecordAndroidAppUse(ctx context.Context, uid, version, tierID string, bonusDays int, eligible bool) (AndroidAppActivationResult, error) {
+// androidBonus returns a consistent view of the account and the current offer.
+// Opening the app, changing version or dismissing a prompt cannot spend a claim.
+func androidBonus(ctx context.Context, q sqlExecer, uid string) (AndroidAppActivationResult, error) {
+	var out AndroidAppActivationResult
+	var seen, claimed int64
+	var days int
+	err := q.QueryRowContext(ctx, `SELECT u.android_app_first_seen, u.android_app_bonus_claimed_at, u.member_until,
+        COALESCE(a.bonus_days,0) FROM users u LEFT JOIN app_versions a ON a.channel='android' AND a.version<>'' AND a.url<>''
+        WHERE u.id=? AND u.role=? AND u.enabled=1`, uid, model.RoleUser).Scan(&seen, &claimed, &out.MemberUntil, &days)
+	if errors.Is(err, sql.ErrNoRows) {
+		return out, ErrNotFound
+	}
+	if err != nil {
+		return out, err
+	}
+	out.FirstUse = seen == 0
+	out.AlreadyClaimed = claimed > 0
+	out.PermanentMember = out.MemberUntil >= model.MemberForever
+	if !out.AlreadyClaimed && !out.PermanentMember && days > 0 && days <= 3650 {
+		out.ClaimAvailable = true
+		out.BonusDays = days
+	}
+	return out, nil
+}
+
+// RecordAndroidAppUse only updates usage. Existing installations are eligible too.
+func (s *Store) RecordAndroidAppUse(ctx context.Context, uid, version string) (AndroidAppActivationResult, error) {
 	var result AndroidAppActivationResult
-	if uid == "" || version == "" || len(version) > 32 || bonusDays < 0 || bonusDays > 3650 {
+	if uid == "" || version == "" || len(version) > 32 {
 		return result, errors.New("Android 应用激活参数无效")
+	}
+	err := s.tx(ctx, func(tx *sql.Tx) error {
+		var err error
+		result, err = androidBonus(ctx, tx, uid)
+		if err != nil {
+			return err
+		}
+		now := time.Now().Unix()
+		_, err = tx.ExecContext(ctx, `UPDATE users
+            SET android_app_first_seen=CASE WHEN android_app_first_seen=0 THEN ? ELSE android_app_first_seen END,
+                android_app_last_seen=?, android_app_version=? WHERE id=?`, now, now, version, uid)
+		return err
+	})
+	return result, err
+}
+
+// AndroidAppBonusStatus reconciles an uncertain claim without another POST.
+func (s *Store) AndroidAppBonusStatus(ctx context.Context, uid string) (AndroidAppActivationResult, error) {
+	status, err := androidBonus(ctx, s.read, uid)
+	if status.FirstUse {
+		status.ClaimAvailable = false
+		status.BonusDays = 0
+	}
+	return status, err
+}
+
+// ClaimAndroidAppBonus reads the reward under the same write lock as membership,
+// the durable per-account claim marker and the audit event. Never grant a stale offer.
+func (s *Store) ClaimAndroidAppBonus(ctx context.Context, uid string, expectedDays int, ip string) (AndroidAppBonusClaimResult, error) {
+	var result AndroidAppBonusClaimResult
+	if uid == "" || expectedDays < 1 || expectedDays > 3650 {
+		return result, errors.New("Android 应用奖励参数无效")
 	}
 	tiers, err := s.TierMap(ctx)
 	if err != nil {
 		return result, err
 	}
+	settings, err := s.GetSettings(ctx)
+	if err != nil {
+		return result, err
+	}
 	err = s.tx(ctx, func(tx *sql.Tx) error {
-		var firstSeen, memberUntil int64
-		if err := tx.QueryRowContext(ctx,
-			`SELECT android_app_first_seen, member_until FROM users WHERE id = ?`, uid).
-			Scan(&firstSeen, &memberUntil); err != nil {
-			if errors.Is(err, sql.ErrNoRows) {
-				return ErrNotFound
-			}
+		status, err := androidBonus(ctx, tx, uid)
+		if err != nil {
 			return err
 		}
-
-		result.FirstUse = firstSeen == 0
-		result.MemberUntil = memberUntil
-		if result.FirstUse && eligible && bonusDays > 0 && memberUntil < model.MemberForever {
-			next, err := grantMember(ctx, tx, uid, tierID, bonusDays, tiers)
-			if err != nil {
-				return err
-			}
-			result.MemberUntil = next
-			result.BonusDays = bonusDays
+		result.MemberUntil = status.MemberUntil
+		result.PermanentMember = status.PermanentMember
+		result.Claimed = status.AlreadyClaimed
+		if status.FirstUse || !status.ClaimAvailable || status.BonusDays != expectedDays {
+			return nil
 		}
-
-		now := time.Now().Unix()
-		res, err := tx.ExecContext(ctx,
-			`UPDATE users
-			 SET android_app_first_seen = CASE WHEN android_app_first_seen = 0 THEN ? ELSE android_app_first_seen END,
-			     android_app_last_seen = ?, android_app_version = ?
-			 WHERE id = ?`, now, now, version, uid)
+		next, err := grantMember(ctx, tx, uid, settings.SignupMemberTier, status.BonusDays, tiers)
 		if err != nil {
-			return fmt.Errorf("记录 Android 应用使用失败: %w", err)
+			return err
 		}
-		if n, _ := res.RowsAffected(); n == 0 {
-			return ErrNotFound
+		res, err := tx.ExecContext(ctx, `UPDATE users SET android_app_bonus_claimed_at=? WHERE id=? AND android_app_bonus_claimed_at=0`, time.Now().Unix(), uid)
+		if err != nil {
+			return fmt.Errorf("记录 Android 应用奖励领取失败: %w", err)
 		}
+		n, err := res.RowsAffected()
+		if err != nil {
+			return err
+		}
+		if n != 1 {
+			return errors.New("Android 应用奖励领取状态已改变")
+		}
+		if err := insertAudit(ctx, tx, uid, "android_app_first_install_bonus", fmt.Sprint(status.BonusDays), ip); err != nil {
+			return err
+		}
+		result.Claimed = true
+		result.Granted = true
+		result.BonusDays = status.BonusDays
+		result.MemberUntil = next
 		return nil
 	})
-	return result, err
+	if err != nil {
+		return AndroidAppBonusClaimResult{}, err
+	}
+	return result, nil
 }
 
 // AndroidAppUsage returns unique-account counts and versions for active accounts in 30 days.

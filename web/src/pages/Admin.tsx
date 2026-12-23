@@ -1291,9 +1291,9 @@ function SystemPanel() {
                   <Input id="android-release-url" type="url" maxLength={2048} required={!!androidDraft.version} value={androidDraft.url} placeholder="https://…/DNSForge.apk" onChange={(e) => setAndroidDraft({ ...androidDraft, url: e.target.value })} />
                 </div>
                 <div className="space-y-2">
-                  <Label htmlFor="android-release-bonus">首次安装赠送会员天数</Label>
+                  <Label htmlFor="android-release-bonus">APP 福利会员天数</Label>
                   <Input id="android-release-bonus" type="number" min={0} max={3650} step={1} required value={androidDraft.bonus_days} onChange={(e) => setAndroidDraft({ ...androidDraft, bonus_days: Number(e.target.value) || 0 })} />
-                  <p className="text-xs text-muted-foreground">0 表示不赠送；天数叠加在现有会员期上，不改变永久会员。</p>
+                  <p className="text-xs text-muted-foreground">0 表示关闭；领取后叠加在现有会员期上，永久会员不叠加。</p>
                 </div>
                 <div className="space-y-2 md:col-span-2">
                   <Label htmlFor="android-release-notes">更新说明</Label>
@@ -1304,7 +1304,7 @@ function SystemPanel() {
                 <Button type="submit" disabled={!draft || androidQuery.isFetching} loading={androidMutation.isPending}>
                   <Save />保存 Android 更新配置
                 </Button>
-                <span className="text-xs text-muted-foreground">发布后首次安装当前版本并首次登录的普通账号可领取一次，重复登录和重装不重复发放。清空版本、地址、说明并设为 0 可停用。</span>
+                <span className="text-xs text-muted-foreground">未领过的普通账号进入当前版本 APP 时会收到领取提醒，也可在「我的」中领取。仅点击领取后到账，每个账号限一次；旧用户更新后也能领取，重复登录和重装不重复发放。清空版本、地址、说明并设为 0 可停用。</span>
               </div>
               </form>
             </>

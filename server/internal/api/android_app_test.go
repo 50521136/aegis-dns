@@ -142,35 +142,54 @@ func TestPublicConfigExposesAndroidReleaseWithoutRewardSetting(t *testing.T) {
 	}
 }
 
-func TestAndroidAppActivationGrantsOnlyFreshInstallOnce(t *testing.T) {
+func TestAndroidAppActivationOffersRewardAndExplicitClaimGrantsOnce(t *testing.T) {
 	s, user, admin := newAndroidAppAPITestServer(t)
 	h := s.Handler()
 	token := androidAccess(t, s, user)
-	released := time.Now().Add(-time.Hour).Unix()
-	if err := s.store.SaveAppVersion(context.Background(), &model.AppVersion{Channel: "android", Version: "1.2.1", URL: "https://downloads.example/app.apk", ReleasedAt: released, BonusDays: 9}); err != nil {
+	if err := s.store.SaveAppVersion(context.Background(), &model.AppVersion{Channel: "android", Version: "1.2.1", URL: "https://downloads.example/app.apk", ReleasedAt: time.Now().Unix(), BonusDays: 9}); err != nil {
 		t.Fatal(err)
 	}
-	body := map[string]any{"version": "1.2.1", "installed_at": released + 1}
-	first := androidAppRequest(t, h, http.MethodPost, "/api/v1/me/android-app", body, token)
-	if first.Code != http.StatusOK {
-		t.Fatalf("first Android activation status=%d body=%s", first.Code, first.Body.String())
+	activation := androidAppRequest(t, h, http.MethodPost, "/api/v1/me/android-app", map[string]any{"version": "1.2.1"}, token)
+	if activation.Code != http.StatusOK {
+		t.Fatalf("activation status=%d body=%s", activation.Code, activation.Body.String())
 	}
 	var got map[string]any
-	if err := json.Unmarshal(first.Body.Bytes(), &got); err != nil {
+	if err := json.Unmarshal(activation.Body.Bytes(), &got); err != nil {
 		t.Fatal(err)
 	}
-	if got["first_use"] != true || got["bonus_granted"] != true || got["bonus_days"] != float64(9) {
-		t.Fatalf("first activation=%v", got)
+	if got["claim_available"] != true || got["already_claimed"] != false || got["bonus_days"] != float64(9) || got["bonus_granted"] != false {
+		t.Fatalf("activation should invite but not grant: %v", got)
 	}
-	repeat := androidAppRequest(t, h, http.MethodPost, "/api/v1/me/android-app", body, token)
+	stored, err := s.store.GetUser(context.Background(), user.ID)
+	if err != nil || stored.MemberUntil != 0 {
+		t.Fatalf("login automatically changed membership: user=%+v err=%v", stored, err)
+	}
+	if denied := androidAppRequest(t, h, http.MethodPost, "/api/v1/me/android-app/claim", map[string]any{"version": "1.2.1", "expected_days": 9}, androidAccess(t, s, admin)); denied.Code != http.StatusForbidden {
+		t.Fatalf("administrator must not claim: status=%d body=%s", denied.Code, denied.Body.String())
+	}
+	claim := androidAppRequest(t, h, http.MethodPost, "/api/v1/me/android-app/claim", map[string]any{"version": "1.2.1", "expected_days": 9}, token)
+	if claim.Code != http.StatusOK {
+		t.Fatalf("explicit claim status=%d body=%s", claim.Code, claim.Body.String())
+	}
+	if err := json.Unmarshal(claim.Body.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	if got["claimed"] != true || got["bonus_granted"] != true || got["bonus_days"] != float64(9) {
+		t.Fatalf("explicit claim result=%v", got)
+	}
+	repeat := androidAppRequest(t, h, http.MethodPost, "/api/v1/me/android-app/claim", map[string]any{"version": "1.2.1", "expected_days": 9}, token)
 	if repeat.Code != http.StatusOK {
-		t.Fatalf("repeat Android activation status=%d body=%s", repeat.Code, repeat.Body.String())
+		t.Fatalf("repeat claim status=%d body=%s", repeat.Code, repeat.Body.String())
 	}
 	if err := json.Unmarshal(repeat.Body.Bytes(), &got); err != nil {
 		t.Fatal(err)
 	}
-	if got["first_use"] != false || got["bonus_granted"] != false || got["bonus_days"] != float64(0) {
-		t.Fatalf("repeat activation duplicated bonus: %v", got)
+	if got["claimed"] != true || got["bonus_granted"] != false || got["bonus_days"] != float64(0) {
+		t.Fatalf("repeat claim must not grant twice: %v", got)
+	}
+	status := androidAppRequest(t, h, http.MethodPost, "/api/v1/me/android-app", map[string]any{"version": "1.2.1"}, token)
+	if err := json.Unmarshal(status.Body.Bytes(), &got); err != nil || got["claim_available"] != false || got["already_claimed"] != true || got["bonus_granted"] != false {
+		t.Fatalf("post-claim activation=%v err=%v", got, err)
 	}
 	usage := androidAppRequest(t, h, http.MethodGet, "/api/v1/admin/android-app", nil, androidAccess(t, s, admin))
 	if usage.Code != http.StatusOK {
@@ -186,28 +205,97 @@ func TestAndroidAppActivationGrantsOnlyFreshInstallOnce(t *testing.T) {
 	}
 }
 
-func TestAndroidAppActivationRejectsInvalidInstallTimeAndUserRoleRoute(t *testing.T) {
+func TestAndroidAppClaimAllowsExistingUnclaimedAccountAfterUpgrade(t *testing.T) {
+	s, user, _ := newAndroidAppAPITestServer(t)
+	h, token := s.Handler(), androidAccess(t, s, user)
+	ctx := context.Background()
+	if err := s.store.SaveAppVersion(ctx, &model.AppVersion{Channel: "android", Version: "1.2.1", URL: "https://downloads.example/app.apk", ReleasedAt: time.Now().Unix(), BonusDays: 12}); err != nil {
+		t.Fatal(err)
+	}
+	old := androidAppRequest(t, h, http.MethodPost, "/api/v1/me/android-app", map[string]any{"version": "1.2.0", "installed_at": time.Now().Add(-time.Hour).Unix()}, token)
+	var got map[string]any
+	if err := json.Unmarshal(old.Body.Bytes(), &got); err != nil || got["claim_available"] != true || got["bonus_granted"] != false {
+		t.Fatalf("old version activation=%v err=%v", got, err)
+	}
+	bad := androidAppRequest(t, h, http.MethodPost, "/api/v1/me/android-app/claim", map[string]any{"version": "1.2.2", "expected_days": -1}, token)
+	if bad.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("invalid reward quote accepted: %d", bad.Code)
+	}
+	if err := s.store.SaveAppVersion(ctx, &model.AppVersion{Channel: "android", Version: "1.2.2", URL: "https://downloads.example/app.apk", ReleasedAt: time.Now().Add(time.Second).Unix(), BonusDays: 12}); err != nil {
+		t.Fatal(err)
+	}
+	upgraded := androidAppRequest(t, h, http.MethodPost, "/api/v1/me/android-app", map[string]any{"version": "1.2.2", "installed_at": time.Now().Add(-time.Hour).Unix()}, token)
+	if upgraded.Code != http.StatusOK || json.Unmarshal(upgraded.Body.Bytes(), &got) != nil || got["claim_available"] != true || got["bonus_granted"] != false {
+		t.Fatalf("unclaimed pre-upgrade user should be offered claim: status=%d result=%v", upgraded.Code, got)
+	}
+}
+
+func TestAndroidAppManualOfferDisabledThenEnabledAndDaysChange(t *testing.T) {
+	s, user, _ := newAndroidAppAPITestServer(t)
+	h, token := s.Handler(), androidAccess(t, s, user)
+	ctx := context.Background()
+	const report = "/api/v1/me/android-app"
+	const claim = report + "/claim"
+	save := func(days int) {
+		t.Helper()
+		if err := s.store.SaveAppVersion(ctx, &model.AppVersion{Channel: "android", Version: "1.2.2", URL: "https://downloads.example/app.apk", BonusDays: days, ReleasedAt: time.Now().Unix()}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	call := func(method, path string, body any) map[string]any {
+		t.Helper()
+		rec := androidAppRequest(t, h, method, path, body, token)
+		var data map[string]any
+		if rec.Code != 200 || json.Unmarshal(rec.Body.Bytes(), &data) != nil {
+			t.Fatalf("%s %s: %d %s", method, path, rec.Code, rec.Body.String())
+		}
+		return data
+	}
+	payload := map[string]any{"version": "1.2.2", "expected_days": 30}
+	save(30)
+	if got := call("POST", claim, payload); got["bonus_granted"] != false {
+		t.Fatal("claimed before app usage", got)
+	}
+	save(0)
+	if got := call("POST", report, map[string]any{"version": "1.2.1", "installed_at": 1}); got["claim_available"] != false || got["bonus_granted"] != false {
+		t.Fatal("legacy disabled", got)
+	}
+	save(30)
+	if got := call("GET", claim, nil); got["claim_available"] != true || got["bonus_days"] != float64(30) {
+		t.Fatal("previously used account lost eligibility", got)
+	}
+	save(6)
+	if got := call("POST", claim, payload); got["bonus_granted"] != false || got["claimed"] != false {
+		t.Fatal("stale confirmation granted", got)
+	}
+	if got := call("GET", claim, nil); got["claim_available"] != true || got["bonus_days"] != float64(6) {
+		t.Fatal(got)
+	}
+	payload["expected_days"] = 6
+	if got := call("POST", claim, payload); got["bonus_granted"] != true || got["bonus_days"] != float64(6) {
+		t.Fatal(got)
+	}
+	save(30)
+	if got := call("GET", claim, nil); got["claim_available"] != false || got["already_claimed"] != true {
+		t.Fatal(got)
+	}
+	for _, method := range []string{"GET", "POST"} {
+		if rec := androidAppRequest(t, h, method, claim, nil, ""); rec.Code != 401 {
+			t.Fatalf("anonymous %s: %d", method, rec.Code)
+		}
+	}
+}
+
+func TestAndroidAppActivationRejectsInvalidVersionAndAdmins(t *testing.T) {
 	s, user, admin := newAndroidAppAPITestServer(t)
 	h := s.Handler()
 	token := androidAccess(t, s, user)
-	for _, body := range []map[string]any{{"version": "1.2.1", "installed_at": 0}, {"version": "not-version", "installed_at": time.Now().Unix()}} {
+	for _, body := range []map[string]any{{"version": ""}, {"version": "not-version"}} {
 		if got := androidAppRequest(t, h, http.MethodPost, "/api/v1/me/android-app", body, token); got.Code != http.StatusUnprocessableEntity {
 			t.Fatalf("invalid activation payload %v status=%d body=%s", body, got.Code, got.Body.String())
 		}
 	}
-	old := androidAppRequest(t, h, http.MethodPost, "/api/v1/me/android-app", map[string]any{"version": "1.2.0", "installed_at": time.Now().Add(-24 * time.Hour).Unix()}, token)
-	if old.Code != http.StatusOK {
-		t.Fatalf("pre-release installation activation status=%d body=%s", old.Code, old.Body.String())
-	}
-	var result map[string]any
-	if err := json.Unmarshal(old.Body.Bytes(), &result); err != nil {
-		t.Fatal(err)
-	}
-	if result["first_use"] != true || result["bonus_granted"] != false {
-		t.Fatalf("pre-release install result=%v", result)
-	}
-	adminResult := androidAppRequest(t, h, http.MethodPost, "/api/v1/me/android-app", map[string]any{"version": "1.2.1", "installed_at": time.Now().Unix()}, androidAccess(t, s, admin))
-	if adminResult.Code != http.StatusForbidden {
-		t.Fatalf("admin should not claim a tenant member reward status=%d body=%s", adminResult.Code, adminResult.Body.String())
+	if got := androidAppRequest(t, h, http.MethodPost, "/api/v1/me/android-app", map[string]any{"version": "1.2.1"}, androidAccess(t, s, admin)); got.Code != http.StatusForbidden {
+		t.Fatalf("admin use report status=%d body=%s", got.Code, got.Body.String())
 	}
 }

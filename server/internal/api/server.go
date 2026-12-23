@@ -134,6 +134,8 @@ func (s *Server) Handler() http.Handler {
 
 			r.Get("/me", s.handleMe)
 			r.Post("/me/android-app", s.handleAndroidAppUse)
+			r.Get("/me/android-app/claim", s.handleAndroidAppUse)
+			r.Post("/me/android-app/claim", s.handleAndroidAppClaim)
 			r.Get("/me/preferences", s.handleGetPreferences)
 			r.Put("/me/preferences", s.handleUpdatePreferences)
 

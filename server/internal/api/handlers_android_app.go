@@ -11,65 +11,73 @@ import (
 	"github.com/50521136/aegis-dns/server/internal/store"
 )
 
-// handleAndroidAppUse records one authenticated account's app use and handles the
-// first-install reward atomically in the store.
+// App use and status never grant a reward. Old clients still send installed_at.
 func (s *Server) handleAndroidAppUse(w http.ResponseWriter, r *http.Request) {
-	if currentUser(r).Role != model.RoleUser {
+	u := currentUser(r)
+	if u.Role != model.RoleUser {
 		writeError(w, http.StatusForbidden, CodeForbidden, "该奖励只适用于普通用户账号", nil)
 		return
 	}
-	var req struct {
-		Version     string `json:"version"`
-		InstalledAt int64  `json:"installed_at"`
-	}
-	if !decodeJSON(w, r, &req) {
-		return
-	}
-	req.Version = strings.TrimSpace(req.Version)
-	if !validAndroidAppVersion(req.Version) || req.InstalledAt <= 0 {
-		writeError(w, http.StatusUnprocessableEntity, CodeValidationFailed, "应用版本或首次安装时间无效", nil)
-		return
-	}
-
-	release, err := s.store.GetAppVersion(r.Context(), "android")
-	if err != nil && err != store.ErrNotFound {
-		writeStoreError(w, err, "")
-		return
-	}
-	bonusDays, tierID, eligible := 0, "", false
-	if release != nil {
-		bonusDays = release.BonusDays
-		now := time.Now().Unix()
-		eligible = bonusDays > 0 && req.Version == release.Version && release.ReleasedAt > 0 &&
-			req.InstalledAt >= release.ReleasedAt && req.InstalledAt <= now+300
-	}
-	if eligible {
-		settings, err := s.store.GetSettings(r.Context())
-		if err != nil {
-			writeStoreError(w, err, "")
+	var result store.AndroidAppActivationResult
+	var err error
+	if r.Method == http.MethodGet {
+		result, err = s.store.AndroidAppBonusStatus(r.Context(), u.ID)
+	} else {
+		var req struct {
+			Version     string `json:"version"`
+			InstalledAt int64  `json:"installed_at"` // 旧版兼容，不依赖设备安装时间。
+		}
+		if !decodeJSON(w, r, &req) {
 			return
 		}
-		tierID = settings.SignupMemberTier
+		req.Version = strings.TrimSpace(req.Version)
+		if !validAndroidAppVersion(req.Version) {
+			writeError(w, http.StatusUnprocessableEntity, CodeValidationFailed, "应用版本无效", nil)
+			return
+		}
+		result, err = s.store.RecordAndroidAppUse(r.Context(), u.ID, req.Version)
 	}
-
-	result, err := s.store.RecordAndroidAppUse(r.Context(), currentUser(r).ID, req.Version, tierID, bonusDays, eligible)
 	if err != nil {
 		writeStoreError(w, err, "")
 		return
 	}
-	if result.BonusDays > 0 {
-		if s.coord != nil {
-			if _, err := s.coord.Changed(r.Context(), currentUser(r).ID); err != nil {
-				s.log.Warn("Android 首次使用奖励已发放，但快照更新失败", "user", currentUser(r).ID, "err", err)
-			}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"first_use": result.FirstUse, "claim_available": result.ClaimAvailable,
+		"already_claimed": result.AlreadyClaimed, "permanent_member": result.PermanentMember,
+		"bonus_granted": false, "bonus_days": result.BonusDays, "member_until": result.MemberUntil,
+	})
+}
+
+func (s *Server) handleAndroidAppClaim(w http.ResponseWriter, r *http.Request) {
+	u := currentUser(r)
+	if u.Role != model.RoleUser {
+		writeError(w, http.StatusForbidden, CodeForbidden, "该奖励只适用于普通用户账号", nil)
+		return
+	}
+	var req struct {
+		Version      string `json:"version"`
+		ExpectedDays int    `json:"expected_days"`
+	}
+	if !decodeJSON(w, r, &req) {
+		return
+	}
+	if !validAndroidAppVersion(strings.TrimSpace(req.Version)) || req.ExpectedDays < 1 || req.ExpectedDays > 3650 {
+		writeError(w, http.StatusUnprocessableEntity, CodeValidationFailed, "请刷新 APP 会员福利后重试", nil)
+		return
+	}
+	result, err := s.store.ClaimAndroidAppBonus(r.Context(), u.ID, req.ExpectedDays, clientIP(r, s.cfg.API.TrustedProxies))
+	if err != nil {
+		writeStoreError(w, err, "")
+		return
+	}
+	if result.Granted && s.coord != nil {
+		if _, err := s.coord.Changed(r.Context(), u.ID); err != nil {
+			s.log.Warn("Android 会员奖励已领取，但快照更新失败", "user", u.ID, "err", err)
 		}
-		s.store.LogAudit(r.Context(), currentUser(r).ID, "android_app_first_install_bonus", itoa(result.BonusDays), clientIP(r, s.cfg.API.TrustedProxies))
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"first_use":     result.FirstUse,
-		"bonus_granted": result.BonusDays > 0,
-		"bonus_days":    result.BonusDays,
-		"member_until":  result.MemberUntil,
+		"claimed": result.Claimed, "bonus_granted": result.Granted,
+		"permanent_member": result.PermanentMember, "bonus_days": result.BonusDays, "member_until": result.MemberUntil,
 	})
 }
 
