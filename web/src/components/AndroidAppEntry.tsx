@@ -14,7 +14,13 @@ function isAppleMobile() {
     (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1)
 }
 
-export function AndroidAppEntry({ placement }: { placement: 'overview' | 'account' }) {
+export function AndroidAppEntry({
+  placement,
+  onOpen,
+}: {
+  placement: 'overview' | 'account' | 'sidebar'
+  onOpen?: () => void
+}) {
   const { user } = useAuth()
   const [open, setOpen] = useState(false)
   const enabled = user?.role === 'user' && !isAppleMobile()
@@ -28,6 +34,7 @@ export function AndroidAppEntry({ placement }: { placement: 'overview' | 'accoun
   })
   const app = preview.isError ? null : preview.data
   const overview = placement === 'overview'
+  const sidebar = placement === 'sidebar'
   const showEntry = app && (!overview || app.bonus_days > 0)
   if (!enabled || (!showEntry && !open)) return null
 
@@ -36,7 +43,10 @@ export function AndroidAppEntry({ placement }: { placement: 'overview' | 'accoun
     <Dialog open={open} onOpenChange={(next) => {
       setOpen(next)
       // 打开时再确认一次，避免在网页停留期间已领取、改天数或下架。
-      if (next) void preview.refetch()
+      if (next) {
+        onOpen?.()
+        void preview.refetch()
+      }
     }}>
       {showEntry && (
         <DialogTrigger asChild>
@@ -47,7 +57,12 @@ export function AndroidAppEntry({ placement }: { placement: 'overview' | 'accoun
               <ChevronRight aria-hidden className="hidden size-3 lg:block" />
             </button>
           ) : (
-            <button type="button" className="flex min-h-11 w-full items-center gap-2 rounded-xl bg-primary/8 px-3 text-sm font-medium text-primary transition-colors hover:bg-primary/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50 dark:text-blue-300">
+            <button
+              type="button"
+              className={sidebar
+                ? 'relative flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-sm font-medium text-muted-foreground transition-all duration-150 hover:bg-[var(--hover-bg)] hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50'
+                : 'flex min-h-11 w-full items-center gap-2 rounded-xl bg-primary/8 px-3 text-sm font-medium text-primary transition-colors hover:bg-primary/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50 dark:text-blue-300'}
+            >
               <Smartphone aria-hidden className="size-4" />
               下载 DNSForge APP
               <ChevronRight aria-hidden className="ml-auto size-4" />

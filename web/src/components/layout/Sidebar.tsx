@@ -4,6 +4,7 @@ import { ShieldCheck } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { useAuth } from '@/hooks/useAuth'
 import { useUnreadCounts } from '@/hooks/useUnreadCounts'
+import { AndroidAppEntry } from '@/components/AndroidAppEntry'
 import { GROUP_LABEL, navItems, type NavItem } from './navItems'
 import { NavBadge } from './NavBadge'
 
@@ -36,6 +37,8 @@ export function Sidebar() {
         {mainItems.map((item) => (
           <SidebarLink key={item.to} item={item} badge={badgeFor(item.to)} />
         ))}
+
+        {!isAdmin && <AndroidAppEntry placement="sidebar" />}
 
         {/* 管理员分区：用一条细线 + 眉标隔开，普通用户看不到这一段 */}
         {adminItems.length > 0 && (

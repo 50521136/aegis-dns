@@ -6,6 +6,7 @@ import { cn } from '@/lib/utils'
 import { useAuth } from '@/hooks/useAuth'
 import { useIsDesktop } from '@/hooks/useMediaQuery'
 import { UnreadCountsProvider } from '@/hooks/useUnreadCounts'
+import { AndroidAppEntry } from '@/components/AndroidAppEntry'
 import { Sidebar } from './Sidebar'
 import { BottomTabBar } from './BottomTabBar'
 import { TopBar } from './TopBar'
@@ -108,6 +109,7 @@ function MobileDrawer({ open, onClose }: { open: boolean; onClose: () => void })
               </NavLink>
             )
           })}
+          {!isAdmin && <AndroidAppEntry placement="sidebar" onOpen={onClose} />}
         </nav>
       </aside>
     </>
