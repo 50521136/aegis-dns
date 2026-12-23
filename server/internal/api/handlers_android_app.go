@@ -11,6 +11,25 @@ import (
 	"github.com/50521136/aegis-dns/server/internal/store"
 )
 
+// The web panel may advertise an offer before first use. It must never record
+// an activation or grant eligibility for the app-only claim endpoint.
+func (s *Server) handleAndroidAppPreview(w http.ResponseWriter, r *http.Request) {
+	u := currentUser(r)
+	if u.Role != model.RoleUser {
+		writeError(w, http.StatusForbidden, CodeForbidden, "该入口只适用于普通用户账号", nil)
+		return
+	}
+	offer, err := s.store.AndroidAppPreview(r.Context(), u.ID)
+	if err != nil {
+		writeStoreError(w, err, "")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"version": offer.LatestVersion, "url": offer.DownloadURL,
+		"used": !offer.FirstUse, "bonus_days": offer.BonusDays,
+	})
+}
+
 // App use and status never grant a reward. Old clients still send installed_at.
 func (s *Server) handleAndroidAppUse(w http.ResponseWriter, r *http.Request) {
 	u := currentUser(r)

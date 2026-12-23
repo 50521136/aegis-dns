@@ -41,6 +41,7 @@ import { errorMessage } from '@/api/client'
 import { StatCard } from '@/components/StatCard'
 import { ConfirmDialog } from '@/components/ConfirmDialog'
 import { PageHeader } from '@/components/PageHeader'
+import { AndroidAppEntry } from '@/components/AndroidAppEntry'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Badge } from '@/components/ui/badge'
@@ -135,6 +136,7 @@ export default function Dashboard({ scope = 'user' }: { scope?: Scope }) {
     void timeseries.refetch()
     void top.refetch()
     if (isAdmin) void traffic.refetch()
+    else void qc.refetchQueries({ queryKey: ['android-app-preview', user?.id], type: 'active' })
   }
 
   const s = summary.data
@@ -674,22 +676,25 @@ function UserGreeting({
 
   return (
     <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
-      <div className="flex items-start gap-3">
-        <div className="m-pill mt-0.5 flex size-10 shrink-0 items-center justify-center rounded-xl text-primary">
+      <div className="flex min-w-0 items-start gap-3 sm:flex-1">
+        <div className="m-pill mt-0.5 hidden size-10 shrink-0 items-center justify-center rounded-xl text-primary min-[380px]:max-sm:flex min-[1100px]:flex">
           <Activity className="size-5" />
         </div>
-        <div className="min-w-0">
-          <h1 className="flex min-w-0 items-center gap-2 text-2xl font-semibold leading-tight tracking-tight">
-            <span className="shrink-0">你好，</span>
-            <span className="min-w-0 truncate rounded-lg bg-primary/10 px-2 py-0.5 font-mono text-base text-primary">
-              {username}
-            </span>
-          </h1>
+        <div className="min-w-0 flex-1">
+          <div className="flex min-w-0 items-center gap-2">
+            <h1 className="flex min-w-0 items-center text-2xl font-semibold leading-tight tracking-tight md:max-lg:text-lg">
+              <span className="shrink-0">你好，</span>
+              <span title={username} className="min-w-0 truncate rounded-lg bg-primary/10 px-2 py-0.5 font-mono text-base text-primary md:max-lg:px-1">
+                {username}
+              </span>
+            </h1>
+            <AndroidAppEntry placement="overview" />
+          </div>
           {/* 手机上一行只放得下「说明 + 两个标签」，放不下就折行。
               说明文字在小屏隐藏：页面标题已经是「总览」，重复一遍纯占高度。 */}
           <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-sm text-muted-foreground">
-            <span className="hidden sm:inline">这里是你的 DNS 服务总览</span>
-            <span aria-hidden className="hidden text-border sm:inline">·</span>
+            <span className="hidden min-[1170px]:inline">这里是你的 DNS 服务总览</span>
+            <span aria-hidden className="hidden text-border min-[1170px]:inline">·</span>
             {isMember ? (
               <span className="inline-flex items-center gap-1 rounded-full bg-warning/10 px-2 py-0.5 text-xs text-warning">
                 <Crown className="size-3" />
@@ -723,7 +728,7 @@ function UserGreeting({
           </div>
         </div>
       </div>
-      {actions && <div className="flex flex-wrap items-center gap-2">{actions}</div>}
+      {actions && <div className="flex flex-wrap items-center gap-2 sm:max-w-[max(12.5rem,calc(100%-18rem))] md:max-lg:[&_a]:px-2">{actions}</div>}
     </div>
   )
 }

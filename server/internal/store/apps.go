@@ -12,6 +12,8 @@ import (
 
 // AndroidAppActivationResult describes account-level eligibility to manually claim.
 type AndroidAppActivationResult struct {
+	LatestVersion   string
+	DownloadURL     string
 	FirstUse        bool
 	ClaimAvailable  bool
 	AlreadyClaimed  bool
@@ -49,8 +51,9 @@ func androidBonus(ctx context.Context, q sqlExecer, uid string) (AndroidAppActiv
 	var seen, claimed int64
 	var days int
 	err := q.QueryRowContext(ctx, `SELECT u.android_app_first_seen, u.android_app_bonus_claimed_at, u.member_until,
-        COALESCE(a.bonus_days,0) FROM users u LEFT JOIN app_versions a ON a.channel='android' AND a.version<>'' AND a.url<>''
-        WHERE u.id=? AND u.role=? AND u.enabled=1`, uid, model.RoleUser).Scan(&seen, &claimed, &out.MemberUntil, &days)
+        COALESCE(a.bonus_days,0), COALESCE(a.version,''), COALESCE(a.url,'')
+        FROM users u LEFT JOIN app_versions a ON a.channel='android' AND a.version<>'' AND a.url<>''
+        WHERE u.id=? AND u.role=? AND u.enabled=1`, uid, model.RoleUser).Scan(&seen, &claimed, &out.MemberUntil, &days, &out.LatestVersion, &out.DownloadURL)
 	if errors.Is(err, sql.ErrNoRows) {
 		return out, ErrNotFound
 	}
@@ -88,9 +91,15 @@ func (s *Store) RecordAndroidAppUse(ctx context.Context, uid, version string) (A
 	return result, err
 }
 
+// AndroidAppPreview reads the advertised version and account-specific days in
+// one snapshot. A preview for a new user does not unlock the actual claim.
+func (s *Store) AndroidAppPreview(ctx context.Context, uid string) (AndroidAppActivationResult, error) {
+	return androidBonus(ctx, s.read, uid)
+}
+
 // AndroidAppBonusStatus reconciles an uncertain claim without another POST.
 func (s *Store) AndroidAppBonusStatus(ctx context.Context, uid string) (AndroidAppActivationResult, error) {
-	status, err := androidBonus(ctx, s.read, uid)
+	status, err := s.AndroidAppPreview(ctx, uid)
 	if status.FirstUse {
 		status.ClaimAvailable = false
 		status.BonusDays = 0

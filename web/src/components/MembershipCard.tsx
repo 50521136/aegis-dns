@@ -3,6 +3,7 @@ import { useQuery } from '@tanstack/react-query'
 import { Crown, Gift, Info, Zap } from 'lucide-react'
 
 import { getMyMembership } from '@/api/member'
+import { AndroidAppEntry } from '@/components/AndroidAppEntry'
 import { Badge } from '@/components/ui/badge'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Skeleton } from '@/components/ui/skeleton'
@@ -87,6 +88,7 @@ export function MembershipCard() {
           <Gift className="size-3.5 shrink-0" />
           已通过邀请带来 {m.invite.total_uses} 位用户，累计获得 {m.invite.reward_days} 天会员
         </p>
+        <AndroidAppEntry placement="account" />
       </CardContent>
 
       {/* 各会员种类说明：小弹窗、小字号，只解释差异，不做任何操作 */}
