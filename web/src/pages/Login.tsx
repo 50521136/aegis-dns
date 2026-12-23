@@ -1,11 +1,11 @@
-import { useState } from 'react'
+import { ForgeMark } from '@/components/ForgeMark'
+import { useEffect, useState } from 'react'
 import { Link, useLocation, useNavigate } from 'react-router-dom'
 import { useForm } from 'react-hook-form'
 import { zodResolver } from '@hookform/resolvers/zod'
 import { z } from 'zod'
-import { Eye, EyeOff, LogIn } from 'lucide-react'
+import { Eye, EyeOff, LockKeyhole, UserRound } from 'lucide-react'
 import { Button } from '@/components/ui/button'
-import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Checkbox } from '@/components/ui/checkbox'
 import { TermsDialog } from '@/components/TermsDialog'
@@ -38,6 +38,12 @@ export default function Login() {
     handleSubmit,
     formState: { errors, isSubmitting },
   } = useForm<FormValues>({ resolver: zodResolver(schema), defaultValues: { username: '', password: '' } })
+
+  useEffect(() => {
+    const hide = () => { if (document.hidden) setShowPassword(false) }
+    document.addEventListener('visibilitychange', hide)
+    return () => document.removeEventListener('visibilitychange', hide)
+  }, [])
 
   const from = (location.state as { from?: string } | null)?.from || '/app'
   const cfg = cfgQuery.data
@@ -74,46 +80,34 @@ export default function Login() {
   }
 
   return (
-    <div className="mx-auto flex w-full max-w-md flex-col justify-center px-4 py-14 md:py-20">
+    <div className="mx-auto w-full max-w-[440px] px-6 pb-6">
       <div className="text-center">
-        <h1 className="text-3xl font-bold tracking-tight">欢迎回来</h1>
-        <p className="mt-2 text-sm text-muted-foreground">登录以管理你的 DNS 规则与订阅</p>
+        <ForgeMark hero className="mx-auto w-64 max-w-full" />
+        <h1 className="text-[32px] font-bold tracking-tight">DNSForge</h1>
+        <p className="mt-1 text-[15px] text-muted-foreground">登录以管理你的私人 DNS</p>
       </div>
-
       <form onSubmit={handleSubmit(onSubmit)} className="mt-8 space-y-5" noValidate>
-        <div className="space-y-2">
-          <Label htmlFor="username">用户名</Label>
-          <Input
-            id="username"
-            autoComplete="username"
-            placeholder="请输入用户名"
-            autoFocus
-            {...register('username')}
-          />
-          {errors.username && <p className="text-xs text-danger">{errors.username.message}</p>}
-        </div>
-
-        <div className="space-y-2">
-          <Label htmlFor="password">密码</Label>
-          <div className="relative">
-            <Input
-              id="password"
-              type={showPassword ? 'text' : 'password'}
-              autoComplete="current-password"
-              placeholder="请输入密码"
-              className="pr-11"
-              {...register('password')}
-            />
-            <button
-              type="button"
-              onClick={() => setShowPassword((s) => !s)}
-              className="absolute right-1 top-1 flex size-8 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-muted"
-              aria-label={showPassword ? '隐藏密码' : '显示密码'}
-            >
-              {showPassword ? <EyeOff className="size-4" /> : <Eye className="size-4" />}
-            </button>
+        <div className="m-surface divide-y overflow-hidden rounded-2xl">
+          <div>
+            <Label className="sr-only" htmlFor="username">用户名</Label>
+            <div className="flex items-center gap-3 px-4 focus-within:bg-primary/5">
+              <UserRound className="size-5 shrink-0 text-muted-foreground" />
+              <input id="username" autoComplete="username" placeholder="用户名" className="h-14 min-w-0 flex-1 bg-transparent outline-none placeholder:text-muted-foreground" {...register('username')} />
+            </div>
+            {errors.username && <p role="alert" className="px-4 pb-2 text-xs text-danger">{errors.username.message}</p>}
           </div>
-          {errors.password && <p className="text-xs text-danger">{errors.password.message}</p>}
+          <div>
+            <Label className="sr-only" htmlFor="password">密码</Label>
+            <div className="flex items-center gap-3 pl-4 pr-2 focus-within:bg-primary/5">
+              <LockKeyhole className="size-5 shrink-0 text-muted-foreground" />
+              <input id="password" type={showPassword ? 'text' : 'password'} autoComplete="current-password" placeholder="密码" className="h-14 min-w-0 flex-1 bg-transparent outline-none placeholder:text-muted-foreground" {...register('password')} />
+              <button type="button" className="grid size-11 place-items-center rounded-xl text-muted-foreground hover:bg-muted"
+                aria-label={showPassword ? '隐藏密码' : '显示密码'} onClick={() => setShowPassword((s) => !s)}>
+                {showPassword ? <EyeOff className="size-5" /> : <Eye className="size-5" />}
+              </button>
+            </div>
+            {errors.password && <p role="alert" className="px-4 pb-2 text-xs text-danger">{errors.password.message}</p>}
+          </div>
         </div>
 
         {/* 协议勾选框：不弹窗，就摆在这里。后台没开时整块不渲染。 */}
@@ -143,8 +137,7 @@ export default function Login() {
           </label>
         )}
 
-        <Button type="submit" className="w-full" size="lg" loading={isSubmitting}>
-          {!isSubmitting && <LogIn />}
+        <Button type="submit" className="h-[52px] w-full text-[16px] font-semibold" size="lg" loading={isSubmitting}>
           登录
         </Button>
         {/* 极验宿主：bind 模式下不可见，提交时由 gate.run 触发弹窗 */}
@@ -155,20 +148,12 @@ export default function Login() {
         />
       </form>
 
-      <div className="mt-4 text-center">
-        <Link
-          to="/forgot-password"
-          className="text-sm text-muted-foreground hover:text-foreground hover:underline"
-        >
-          忘记密码？
-        </Link>
+      <div className="mt-3 flex items-center justify-between text-sm font-medium text-primary">
+        <Link className="py-3 hover:underline" to="/register">注册账号</Link>
+        <Link className="py-3 hover:underline" to="/forgot-password">忘记密码</Link>
       </div>
-
-      <p className="mt-6 text-center text-sm text-muted-foreground">
-        还没有账号？{' '}
-        <Link to="/register" className="font-medium text-primary hover:underline">
-          立即注册
-        </Link>
+      <p className="mt-6 flex items-center justify-center gap-1.5 break-all text-xs text-muted-foreground">
+        {window.isSecureContext && <LockKeyhole className="size-3.5 shrink-0" />}{window.location.host}
       </p>
 
       {/* 只在用户点「《用户协议》」时才打开，不主动弹 */}

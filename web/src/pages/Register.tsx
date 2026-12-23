@@ -1,3 +1,4 @@
+import { ForgeMark } from '@/components/ForgeMark'
 import { useEffect, useRef, useState } from 'react'
 import { Link, useNavigate, useSearchParams } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
@@ -216,16 +217,17 @@ export default function Register() {
   }
 
   return (
-    <div className="mx-auto flex w-full max-w-md flex-col justify-center px-4 py-14 md:py-20">
+    <div className="mx-auto flex w-full max-w-md flex-col justify-center px-5 py-4">
       <div className="text-center">
+        <ForgeMark hero className="mx-auto w-44" />
         <h1 className="text-3xl font-bold tracking-tight">创建账号</h1>
         <p className="mt-2 text-sm text-muted-foreground">注册后自动分配专属 DNS 子域名</p>
       </div>
 
-      <form onSubmit={handleSubmit(onSubmit)} className="mt-8 space-y-5" noValidate>
+      <form onSubmit={handleSubmit(onSubmit)} className="m-surface mt-6 space-y-4 rounded-2xl p-5" noValidate>
         <div className="space-y-2">
           <Label htmlFor="username">用户名</Label>
-          <Input id="username" autoComplete="username" placeholder="例如 alice" autoFocus {...register('username')} />
+          <Input id="username" autoComplete="username" placeholder="例如 alice" {...register('username')} />
           {errors.username && <p className="text-xs text-danger">{errors.username.message}</p>}
         </div>
 
@@ -369,7 +371,7 @@ export default function Register() {
             <button
               type="button"
               onClick={() => setShowPassword((s) => !s)}
-              className="absolute right-1 top-1 flex size-8 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-muted"
+              className="absolute right-1 top-1/2 flex size-8 -translate-y-1/2 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-muted"
               aria-label={showPassword ? '隐藏密码' : '显示密码'}
             >
               {showPassword ? <EyeOff className="size-4" /> : <Eye className="size-4" />}

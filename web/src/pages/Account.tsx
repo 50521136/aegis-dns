@@ -2,7 +2,8 @@ import { CheckinCard } from '@/components/CheckinCard'
 import { InviteCard } from '@/components/InviteCard'
 import { MembershipCard } from '@/components/MembershipCard'
 import { PageHeader } from '@/components/PageHeader'
-import { Crown } from 'lucide-react'
+import { Crown, RefreshCw } from 'lucide-react'
+import { Link } from 'react-router-dom'
 
 /**
  * Account 是普通用户的「我的账户」页。
@@ -20,6 +21,13 @@ export default function Account() {
         icon={<Crown className="size-5" />}
       />
       <MembershipCard />
+      <Link
+        to="/app/subscriptions"
+        className="m-surface flex min-h-16 items-center justify-between rounded-2xl px-4 py-3 text-sm font-medium transition-colors hover:bg-primary/5"
+      >
+        <span className="flex items-center gap-3"><RefreshCw className="size-5 text-primary" />订阅列表</span>
+        <span className="text-xs text-muted-foreground">管理外部规则列表与自动更新</span>
+      </Link>
       <div className="grid gap-4 lg:grid-cols-2">
         <CheckinCard />
         <InviteCard />

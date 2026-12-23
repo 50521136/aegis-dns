@@ -1,6 +1,6 @@
+import { ForgeMark } from '@/components/ForgeMark'
 import { NavLink } from 'react-router-dom'
 import { motion } from 'framer-motion'
-import { ShieldCheck } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { useAuth } from '@/hooks/useAuth'
 import { useUnreadCounts } from '@/hooks/useUnreadCounts'
@@ -21,14 +21,12 @@ export function Sidebar() {
   const adminItems = items.filter((i) => i.group === 'admin')
 
   return (
-    <aside className="m-rail hairline-r hidden md:sticky md:top-0 md:flex md:h-[100dvh] md:w-64 md:flex-col md:overflow-y-auto lg:w-64">
+    <aside className="m-rail hairline-r hidden md:sticky md:top-0 md:flex md:h-[100dvh] md:w-52 md:shrink-0 md:flex-col md:overflow-y-auto lg:w-64">
       <div className="flex h-16 items-center gap-2.5 px-6">
-        <div className="flex size-9 items-center justify-center rounded-xl bg-primary text-primary-foreground shadow-accent">
-          <ShieldCheck className="size-5" />
-        </div>
+        <ForgeMark className="size-9 shrink-0" />
         <div className="leading-tight">
           <p className="text-base font-bold tracking-tight">DNSForge</p>
-          <p className="text-2xs text-muted-foreground">AegisDNS 控制台</p>
+          <p className="text-2xs text-muted-foreground">{isAdmin ? '管理后台' : '私人 DNS'}</p>
         </div>
       </div>
 
@@ -76,7 +74,7 @@ function SidebarLink({ item, badge = 0 }: { item: NavItem; badge?: number }) {
         cn(
           'relative flex items-center gap-3 rounded-xl px-3 py-2.5 text-sm font-medium transition-all duration-150',
           isActive
-            ? 'm-pill text-foreground'
+            ? 'bg-secondary text-primary'
             : 'text-muted-foreground hover:bg-[var(--hover-bg)] hover:text-foreground',
         )
       }

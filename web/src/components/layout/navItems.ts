@@ -33,24 +33,17 @@ export const ADMIN_SETTINGS_PATH = '/admin/settings'
 
 export const navItems: NavItem[] = [
   // ── 租户功能（管理员看不到）──
-  { to: '/app', label: '总览', icon: LayoutDashboard, mobile: true, end: true, userOnly: true, group: 'main' },
-  { to: '/app/setup', label: '我的 DNS', icon: BookOpen, mobile: true, userOnly: true, group: 'main' },
+  { to: '/app', label: '概览', icon: LayoutDashboard, mobile: true, end: true, userOnly: true, group: 'main' },
+  { to: '/app/setup', label: '我的 DNS', icon: BookOpen, userOnly: true, group: 'main' },
   { to: '/app/upstream-monitor', label: '上游延迟', icon: ChartNoAxesCombined, userOnly: true, group: 'main' },
   // 会员/签到/邀请从总览挪到这里：它们是低频操作，堆在总览会把统计数据顶出首屏
-  { to: '/app/account', label: '我的账户', icon: Crown, userOnly: true, group: 'main' },
+  { to: '/app/account', label: '我的', icon: Crown, mobile: true, userOnly: true, group: 'main' },
   { to: '/app/rules', label: '规则', icon: ListFilter, mobile: true, userOnly: true, group: 'main' },
-  { to: '/app/subscriptions', label: '订阅', icon: Shield, mobile: true, userOnly: true, group: 'main' },
-  { to: '/app/logs', label: '查询日志', icon: ScrollText, userOnly: true, group: 'main' },
-  // 通知：订阅被收录、签到奖励、反馈处理结果。
-  // mobile 打开是因为反馈入口占了底部栏一格之后，通知是用户最需要
-  // 「一眼看到有没有新东西」的入口，红点挂在这里才看得见。
-  { to: '/app/notifications', label: '通知', icon: Bell, mobile: true, userOnly: true, group: 'main' },
-  { to: '/app/feedback', label: '反馈', icon: MessageSquareWarning, mobile: true, userOnly: true, group: 'main' },
-
-  // ── 账号设置：两边都要（改密码、令牌）──
-  // 设置只给普通用户：管理员的改密码在「管理后台 → 系统」里，
-  // 接入 ID / 外观 / 更新这些对他没意义
-  { to: '/app/settings', label: '设置', icon: Settings, mobile: true, userOnly: true, group: 'main' },
+  { to: '/app/subscriptions', label: '订阅', icon: Shield, userOnly: true, group: 'main' },
+  { to: '/app/logs', label: '记录', icon: ScrollText, mobile: true, userOnly: true, group: 'main' },
+  { to: '/app/feedback', label: '反馈', icon: MessageSquareWarning, userOnly: true, group: 'main' },
+  { to: '/app/notifications', label: '通知', icon: Bell, userOnly: true, group: 'main' },
+  { to: '/app/settings', label: '设置', icon: Settings, userOnly: true, group: 'main' },
 
   // ── 仅管理员 ──
   // 管理员落地页是总览（全站统计 + 流量排行），和租户侧的总览是同一个页面组件

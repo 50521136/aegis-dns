@@ -422,13 +422,14 @@ export default function Settings() {
             </CardHeader>
             <CardContent>
               <div className="flex items-center gap-3">
-                <Select value={theme} onValueChange={(v) => setTheme(v as 'light' | 'dark')}>
+                <Select value={theme} onValueChange={(value) => setTheme(value as 'light' | 'dark' | 'system')}>
                   <SelectTrigger className="w-40">
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
                     <SelectItem value="light">浅色</SelectItem>
                     <SelectItem value="dark">暗色</SelectItem>
+                    <SelectItem value="system">跟随系统</SelectItem>
                   </SelectContent>
                 </Select>
               </div>
