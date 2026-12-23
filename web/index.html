@@ -3,8 +3,8 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-    <!-- DNSForge 主题色 -->
-    <meta name="theme-color" content="#0d1220" />
+    <!-- 珍珠玻璃主色（浅 / 深两态取深色态，移动端地址栏跟随） -->
+    <meta name="theme-color" content="#121517" />
     <meta name="description" content="DNSForge —— 多租户加密 DNS 服务管理面板，支持 DoT / DoH / 普通 DNS。" />
     <title>DNSForge 控制台</title>
     <script>
@@ -18,7 +18,6 @@
           if (t === 'light') dark = false
           else if (t === 'dark') dark = true
           else dark = !window.matchMedia('(prefers-color-scheme: light)').matches
-          document.querySelector('meta[name=theme-color]').content = dark ? '#0d1220' : '#f2f4fa'
           root.classList.toggle('dark', dark)
           root.setAttribute('data-theme', dark ? 'dark' : 'light')
         } catch (e) {}

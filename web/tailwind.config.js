@@ -72,13 +72,13 @@ export default {
         DEFAULT: '12px',
         md: '12px',
         lg: '16px',
-        xl: '15px',
-        '2xl': '20px',
-        '3xl': '24px',
+        xl: '24px',
+        '2xl': '24px',
+        '3xl': '32px',
         full: '9999px',
       },
       fontFamily: {
-        /* DNSForge：系统字体栈，无需联网下载字体 */
+        /* 珍珠玻璃：系统字体栈，无需联网下载字体 */
         sans: [
           'SF Pro Display',
           'SF Pro Text',
@@ -102,7 +102,7 @@ export default {
       fontSize: {
         '2xs': ['11px', { lineHeight: '1.4' }],
         xs: ['12px', { lineHeight: '1.5' }],
-        sm: ['14px', { lineHeight: '1.5' }],
+        sm: ['13px', { lineHeight: '1.5' }],
         base: ['14px', { lineHeight: '1.6' }],
         md: ['14px', { lineHeight: '1.6' }],
         lg: ['16px', { lineHeight: '1.4' }],
@@ -112,7 +112,7 @@ export default {
         '4xl': ['32px', { lineHeight: '1.1' }],
       },
       boxShadow: {
-        /* DNSForge：接触阴影 + 环境阴影，统一由令牌驱动 */
+        /* 珍珠玻璃：接触阴影 + 环境阴影，统一由令牌驱动 */
         sm: 'var(--e1)',
         DEFAULT: 'var(--e1)',
         md: 'var(--e2)',

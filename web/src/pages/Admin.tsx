@@ -26,10 +26,12 @@ import {
   Send,
   Settings,
   ShieldCheck,
+  Smartphone,
   Trash2,
   Users,
   X,
 } from 'lucide-react'
+import { getAndroidAppRelease, saveAndroidAppRelease, type AndroidAppRelease } from '@/api/androidApp'
 import {
   deleteUser,
   getSettings,
@@ -1172,6 +1174,20 @@ function SystemPanel() {
   const toast = useToast()
 
   const systemQuery = useQuery({ queryKey: ['admin', 'system'], queryFn: getSystem })
+  const androidKey = ['admin', 'android-app'] as const
+  const androidQuery = useQuery({ queryKey: androidKey, queryFn: getAndroidAppRelease })
+  const [draft, setAndroidDraft] = useState<Pick<AndroidAppRelease, 'version' | 'url' | 'notes' | 'bonus_days'> | null>(null)
+  const { version = '', url = '', notes = '', bonus_days = 0 } = androidQuery.data ?? {}
+  const androidDraft = draft ?? { version, url, notes, bonus_days }
+  const androidMutation = useMutation({
+    mutationFn: saveAndroidAppRelease,
+    onSuccess: (saved) => {
+      qc.setQueryData(androidKey, saved)
+      setAndroidDraft(null)
+      toast.success('Android 更新配置已保存', saved.version ? `当前最高版本 ${saved.version}` : '已清除发布信息')
+    },
+    onError: (err) => toast.error('保存失败', errorMessage(err)),
+  })
 
   const rebuildMutation = useMutation({
     mutationFn: rebuildSnapshot,
@@ -1226,6 +1242,73 @@ function SystemPanel() {
                   <span className="min-w-0 break-all text-right font-mono">{String(v)}</span>
                 </div>
               ))}
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader>
+          <CardTitle className="flex items-center gap-2"><Smartphone className="size-5 text-primary" />Android 应用更新</CardTitle>
+          <CardDescription>版本不一致时提醒更新。使用人数按账号去重，统计从支持上报的版本开始。</CardDescription>
+        </CardHeader>
+        <CardContent className="space-y-5">
+          {androidQuery.isError ? (
+            <ErrorState message={errorMessage(androidQuery.error)} onRetry={() => androidQuery.refetch()} />
+          ) : !androidQuery.data ? (
+            <Skeleton className="h-40 rounded-xl" />
+          ) : (
+            <>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-sm text-muted-foreground">
+                  {version ? `已发布 ${version} · ${formatDateTime(androidQuery.data.released_at)}` : '尚未发布'}
+                </span>
+                <Button size="sm" variant="outline" loading={androidQuery.isFetching} disabled={androidMutation.isPending} onClick={() => androidQuery.refetch()}>刷新统计</Button>
+              </div>
+              <div className="grid gap-4 sm:grid-cols-3">
+                <StatCard label="累计使用人数" value={androidQuery.data?.usage.total ?? 0} icon={<Users className="size-4" />} />
+                <StatCard label="近 7 天活跃" value={androidQuery.data?.usage.active_7d ?? 0} icon={<Activity className="size-4" />} tone="success" />
+                <StatCard label="近 30 天活跃" value={androidQuery.data?.usage.active_30d ?? 0} icon={<Activity className="size-4" />} tone="primary" />
+              </div>
+              {androidQuery.data?.usage.versions.length ? (
+                <div className="flex flex-wrap items-center gap-2 text-sm">
+                  <span className="text-muted-foreground">近 30 天版本分布：</span>
+                  {androidQuery.data.usage.versions.map((item) => (
+                    <Badge key={item.version} variant="secondary">{item.version} · {formatNumber(item.users)} 人</Badge>
+                  ))}
+                </div>
+              ) : null}
+              <form className="space-y-4" onSubmit={(e) => {
+                e.preventDefault()
+                if (androidMutation.isPending || androidQuery.isFetching) return
+                androidMutation.mutate(androidDraft)
+              }}>
+              <fieldset disabled={androidMutation.isPending} className="grid min-w-0 gap-4 md:grid-cols-2">
+                <div className="space-y-2">
+                  <Label htmlFor="android-release-version">最高版本</Label>
+                  <Input id="android-release-version" maxLength={32} value={androidDraft.version} placeholder="例如 1.2.1" onChange={(e) => setAndroidDraft({ ...androidDraft, version: e.target.value })} />
+                </div>
+                <div className="space-y-2">
+                  <Label htmlFor="android-release-url">APK HTTPS 下载地址</Label>
+                  <Input id="android-release-url" type="url" maxLength={2048} required={!!androidDraft.version} value={androidDraft.url} placeholder="https://…/DNSForge.apk" onChange={(e) => setAndroidDraft({ ...androidDraft, url: e.target.value })} />
+                </div>
+                <div className="space-y-2">
+                  <Label htmlFor="android-release-bonus">首次安装赠送会员天数</Label>
+                  <Input id="android-release-bonus" type="number" min={0} max={3650} step={1} required value={androidDraft.bonus_days} onChange={(e) => setAndroidDraft({ ...androidDraft, bonus_days: Number(e.target.value) || 0 })} />
+                  <p className="text-xs text-muted-foreground">0 表示不赠送；天数叠加在现有会员期上，不改变永久会员。</p>
+                </div>
+                <div className="space-y-2 md:col-span-2">
+                  <Label htmlFor="android-release-notes">更新说明</Label>
+                  <Textarea id="android-release-notes" rows={3} value={androidDraft.notes} placeholder="简要说明本次更新内容" onChange={(e) => setAndroidDraft({ ...androidDraft, notes: e.target.value })} />
+                </div>
+              </fieldset>
+              <div className="flex flex-wrap items-center gap-3">
+                <Button type="submit" disabled={!draft || androidQuery.isFetching} loading={androidMutation.isPending}>
+                  <Save />保存 Android 更新配置
+                </Button>
+                <span className="text-xs text-muted-foreground">发布后首次安装当前版本并首次登录的普通账号可领取一次，重复登录和重装不重复发放。清空版本、地址、说明并设为 0 可停用。</span>
+              </div>
+              </form>
+            </>
+          )}
         </CardContent>
       </Card>
 

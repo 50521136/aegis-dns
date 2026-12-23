@@ -133,6 +133,7 @@ func (s *Server) Handler() http.Handler {
 			r.Use(s.middlewareAuth)
 
 			r.Get("/me", s.handleMe)
+			r.Post("/me/android-app", s.handleAndroidAppUse)
 			r.Get("/me/preferences", s.handleGetPreferences)
 			r.Put("/me/preferences", s.handleUpdatePreferences)
 
@@ -344,6 +345,8 @@ func (s *Server) Handler() http.Handler {
 				// 清除解析缓存：只发指令，真正清空发生在 dnsd 进程
 				r.Post("/cache/flush", s.handleFlushCache)
 				r.Get("/system", s.handleAdminSystem)
+				r.Get("/android-app", s.handleAdminAndroidApp)
+				r.Put("/android-app", s.handleAdminAndroidApp)
 				r.Post("/update/apply", s.handleAdminApplyUpdate)
 				r.Get("/audit", s.handleAdminAudit)
 
@@ -358,6 +361,10 @@ func (s *Server) Handler() http.Handler {
 			})
 		})
 	})
+
+	// APK 由部署者单独放在 data/android，不随管理进程的在线更新消失。
+	r.Get("/downloads/{apk}", s.handleAndroidDownload)
+	r.Head("/downloads/{apk}", s.handleAndroidDownload)
 
 	// 其余路径交给内嵌前端（SPA）。
 	r.NotFound(s.serveSPA)
@@ -518,7 +525,7 @@ var assetExts = map[string]bool{
 	".png": true, ".jpg": true, ".jpeg": true, ".gif": true, ".svg": true,
 	".webp": true, ".avif": true, ".ico": true, ".bmp": true,
 	".woff": true, ".woff2": true, ".ttf": true, ".otf": true, ".eot": true,
-	".wasm": true, ".mp4": true, ".webm": true, ".mp3": true,
+	".apk": true, ".wasm": true, ".mp4": true, ".webm": true, ".mp3": true,
 }
 
 // isAssetLikePath 判断路径是否看起来像静态资源。

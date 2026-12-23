@@ -4,16 +4,16 @@ import { useTheme } from '@/hooks/useTheme'
 import { Button } from '@/components/ui/button'
 
 export function ThemeToggle({ className }: { className?: string }) {
-  const { theme, resolvedTheme, toggleTheme } = useTheme()
-  const isDark = resolvedTheme === 'dark'
+  const { theme, toggleTheme } = useTheme()
+  const isDark = theme === 'dark'
   return (
     <Button
       variant="ghost"
       size="icon"
       onClick={toggleTheme}
       className={className}
-      aria-label={theme === 'system' ? '切换到手动主题' : isDark ? '切换到浅色主题' : '切换到暗色主题'}
-      title={theme === 'system' ? '跟随系统' : isDark ? '浅色模式' : '暗色模式'}
+      aria-label={isDark ? '切换到浅色主题' : '切换到暗色主题'}
+      title={isDark ? '浅色模式' : '暗色模式'}
     >
       <motion.span
         key={theme}

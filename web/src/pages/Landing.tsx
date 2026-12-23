@@ -1,4 +1,3 @@
-import { ForgeMark } from '@/components/ForgeMark'
 import { Link } from 'react-router-dom'
 import { motion } from 'framer-motion'
 import {
@@ -26,7 +25,7 @@ const features = [
   {
     icon: ShieldCheck,
     title: '规则引擎',
-    desc: '拦截、放行、A/AAAA/CNAME 改写，支持域名后缀匹配。',
+    desc: '拦截、放行、A/AAAA/CNAME 改写，Trie 后缀匹配，单次查询 < 1ms。',
   },
   {
     icon: RefreshCw,
@@ -60,7 +59,7 @@ const item = {
 }
 
 export default function Landing() {
-  const { isAuthenticated, isAdmin } = useAuth()
+  const { isAuthenticated } = useAuth()
 
   // 首页数字：只取聚合量，24 小时滚动窗口，后台读不到时整块隐藏而不是显示 0
   const stats = useQuery({
@@ -74,23 +73,50 @@ export default function Landing() {
   return (
     <div className="mx-auto w-full max-w-6xl px-4 md:px-6">
       {/* Hero */}
-      <section className="flex flex-col items-center pb-12 pt-8 text-center sm:pb-16 sm:pt-12">
-        <ForgeMark hero className="w-[min(92%,390px)]" />
-        <h1 className="mt-3 text-[clamp(1.8rem,5vw,3.25rem)] font-bold leading-tight tracking-tight">
-          你的私人 <span className="text-primary">DNS</span>
-        </h1>
-        <p className="mt-4 max-w-lg text-pretty text-[16px] leading-relaxed text-muted-foreground">
-          用一个专属地址连接手机和电脑。选择要拦截的域名，随时查看解析记录。
-        </p>
+      <section className="flex flex-col items-center pb-10 pt-16 text-center md:pb-12 md:pt-24">
+        <motion.div
+          initial={{ opacity: 0, y: 12 }}
+          animate={{ opacity: 1, y: 0 }}
+          transition={{ duration: 0.4, ease: 'easeOut' }}
+          className="inline-flex items-center gap-2 rounded-full border border-border bg-card px-4 py-1.5 text-xs font-medium text-muted-foreground shadow-sm"
+        >
+          <span className="flex size-2 rounded-full bg-success" />
+          开源 · 自托管 · 无需 Docker
+        </motion.div>
+
+        <motion.h1
+          initial={{ opacity: 0, y: 12 }}
+          animate={{ opacity: 1, y: 0 }}
+          transition={{ duration: 0.4, delay: 0.05, ease: 'easeOut' }}
+          className="mt-6 max-w-3xl text-4xl font-bold leading-tight tracking-tight [text-wrap:balance] md:text-5xl"
+        >
+          你的专属加密 DNS，
+          <br className="hidden sm:block" />
+          {/* 渐变终点用 success 令牌：青柠原色 #82dd2d 作文字只有 1.60:1，不能用 */}
+          <span className="bg-gradient-to-r from-primary to-success bg-clip-text text-transparent">
+            干净、快速、可控
+          </span>
+        </motion.h1>
+
+        <motion.p
+          initial={{ opacity: 0, y: 12 }}
+          animate={{ opacity: 1, y: 0 }}
+          transition={{ duration: 0.4, delay: 0.1, ease: 'easeOut' }}
+          className="mt-5 max-w-2xl text-pretty text-base text-muted-foreground md:text-lg"
+        >
+          注册即获得一个专属子域名，通过 DoT / DoH / 普通 DNS 接入，自定义拦截规则与订阅列表，
+          全平台加密解析，远离广告与追踪。
+        </motion.p>
+
         <motion.div
           initial={{ opacity: 0, y: 12 }}
           animate={{ opacity: 1, y: 0 }}
           transition={{ duration: 0.4, delay: 0.15, ease: 'easeOut' }}
-          className="mt-7 flex flex-wrap justify-center gap-3"
+          className="mt-8 flex flex-col gap-3 sm:flex-row"
         >
           {isAuthenticated ? (
             <Button asChild size="lg">
-              <Link to={isAdmin ? '/admin' : '/app'}>
+              <Link to="/app">
                 进入控制台
                 <ArrowRight />
               </Link>
@@ -99,17 +125,37 @@ export default function Landing() {
             <>
               <Button asChild size="lg">
                 <Link to="/register">
-                  注册账号
+                  免费开始
                   <ArrowRight />
                 </Link>
               </Button>
               <Button asChild size="lg" variant="secondary">
-                <Link to="/login">登录</Link>
+                <Link to="/login">已有账号，登录</Link>
               </Button>
             </>
           )}
         </motion.div>
 
+        <div className="mt-12 w-full max-w-2xl">
+          <div className="rounded-2xl border border-border/50 bg-card p-1 shadow-md">
+            <div className="flex items-center gap-1.5 px-3 py-2">
+              <span className="size-3 rounded-full bg-danger/70" />
+              <span className="size-3 rounded-full bg-warning/70" />
+              <span className="size-3 rounded-full bg-success/70" />
+              <span className="ml-2 text-xs text-muted-foreground">终端</span>
+            </div>
+            <pre className="overflow-x-auto rounded-xl bg-muted/50 p-4 text-left font-mono text-xs leading-relaxed md:text-sm">
+              <code>
+                <span className="text-muted-foreground">$ </span>dig @k7m2p9xq4a.dns.example.com example.com
+                {'\n'}
+                <span className="text-success">;; -&gt;&gt; HEADER&lt;&lt;- opcode: QUERY, status: NOERROR</span>
+                {'\n'}
+                <span className="text-muted-foreground">;; ANSWER SECTION:</span>
+                {'\n'}example.com.  300  IN  A  93.184.216.34
+              </code>
+            </pre>
+          </div>
+        </div>
       </section>
 
       {/* 实时数字：给访客一个「这服务真的在跑」的直接观感 */}
@@ -127,8 +173,8 @@ export default function Landing() {
       {/* Features */}
       <section className="pb-20">
         <div className="mb-10 text-center">
-          <h2 className="text-3xl font-bold tracking-tight">DNSForge 功能</h2>
-          <p className="mt-2 text-sm text-muted-foreground">开源 · 自托管</p>
+          <h2 className="text-3xl font-bold tracking-tight">为什么选择 DNSForge</h2>
+          <p className="mt-2 text-sm text-muted-foreground">为自托管场景打造的现代 DNS 服务</p>
         </div>
 
         <motion.div
@@ -168,8 +214,8 @@ export default function Landing() {
             注册账号 → 复制专属地址 → 在设备中填入。全程不到一分钟。
           </p>
           <Button asChild size="lg" className="mt-8">
-            <Link to={isAuthenticated ? (isAdmin ? '/admin' : '/app/setup') : '/register'}>
-              {isAuthenticated ? (isAdmin ? '管理后台' : '查看我的 DNS 配置') : '立即注册'}
+            <Link to={isAuthenticated ? '/app/setup' : '/register'}>
+              {isAuthenticated ? '查看我的 DNS 配置' : '立即注册'}
               <ArrowRight />
             </Link>
           </Button>

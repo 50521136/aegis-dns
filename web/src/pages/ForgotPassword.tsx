@@ -1,4 +1,3 @@
-import { ForgeMark } from '@/components/ForgeMark'
 import { useEffect, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { Link, useNavigate } from 'react-router-dom'
@@ -91,8 +90,7 @@ export default function ForgotPassword() {
   }
 
   return (
-    <div className="mx-auto w-full max-w-md px-5">
-      <ForgeMark hero className="mx-auto mb-4 w-44" />
+    <div className="mx-auto w-full max-w-md">
       <Card>
         <CardHeader>
           <CardTitle className="flex items-center gap-2">

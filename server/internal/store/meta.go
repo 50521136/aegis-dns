@@ -641,12 +641,12 @@ func itoa64(v int64) string {
 // SaveAppVersion 写入某渠道的最新版本信息。
 func (s *Store) SaveAppVersion(ctx context.Context, v *model.AppVersion) error {
 	_, err := s.write.ExecContext(ctx,
-		`INSERT INTO app_versions (channel, version, url, sha256, notes, released_at)
-		 VALUES (?,?,?,?,?,?)
+		`INSERT INTO app_versions (channel, version, url, sha256, notes, released_at, bonus_days)
+		 VALUES (?,?,?,?,?,?,?)
 		 ON CONFLICT(channel) DO UPDATE SET
 		   version=excluded.version, url=excluded.url, sha256=excluded.sha256,
-		   notes=excluded.notes, released_at=excluded.released_at`,
-		v.Channel, v.Version, v.URL, v.SHA256, v.Notes, v.ReleasedAt)
+		   notes=excluded.notes, released_at=excluded.released_at, bonus_days=excluded.bonus_days`,
+		v.Channel, v.Version, v.URL, v.SHA256, v.Notes, v.ReleasedAt, v.BonusDays)
 	if err != nil {
 		return fmt.Errorf("保存版本信息失败: %w", err)
 	}
@@ -657,8 +657,8 @@ func (s *Store) SaveAppVersion(ctx context.Context, v *model.AppVersion) error {
 func (s *Store) GetAppVersion(ctx context.Context, channel string) (*model.AppVersion, error) {
 	var v model.AppVersion
 	err := s.read.QueryRowContext(ctx,
-		`SELECT channel, version, url, sha256, notes, released_at FROM app_versions WHERE channel = ?`,
-		channel).Scan(&v.Channel, &v.Version, &v.URL, &v.SHA256, &v.Notes, &v.ReleasedAt)
+		`SELECT channel, version, url, sha256, notes, released_at, bonus_days FROM app_versions WHERE channel = ?`,
+		channel).Scan(&v.Channel, &v.Version, &v.URL, &v.SHA256, &v.Notes, &v.ReleasedAt, &v.BonusDays)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}

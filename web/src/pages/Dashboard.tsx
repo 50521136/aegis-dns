@@ -148,28 +148,75 @@ export default function Dashboard({ scope = 'user' }: { scope?: Scope }) {
   return (
     <div className="space-y-6">
       {isAdmin ? (
-        <PageHeader
-          title="全站总览"
-          description="所有租户的查询与拦截情况"
-          icon={<Activity className="size-5" />}
-          actions={<Button variant="outline" size="sm" onClick={refreshAll} disabled={refreshing}><RefreshCw className={refreshing ? 'animate-spin' : undefined} />刷新</Button>}
-        />
+      <PageHeader
+        title="全站总览"
+        description="所有租户的查询与拦截情况"
+        icon={<Activity className="size-5" />}
+        actions={
+          <div className="flex flex-wrap items-center gap-2">
+            <Select value={range} onValueChange={(v) => setRange(v as StatsRange)}>
+              <SelectTrigger className="h-9 w-28 text-xs">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {RANGES.map((r) => (
+                  <SelectItem key={r.value} value={r.value}>
+                    {r.label}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+            <Button variant="outline" size="sm" onClick={refreshAll} disabled={refreshing}>
+              <RefreshCw className={refreshing ? 'animate-spin' : undefined} />
+              刷新
+            </Button>
+            <Button variant="outline" size="sm" asChild>
+              <Link to="/app/setup">
+                <BookOpen />
+                接入配置
+              </Link>
+            </Button>
+          </div>
+        }
+      />
       ) : (
-        <div className="space-y-4">
-          <div className="flex flex-wrap items-end justify-between gap-3">
-            <div><h1 className="text-2xl font-semibold tracking-tight">概览</h1><p className="mt-1 text-sm text-muted-foreground">你好，{user?.username ?? ''}</p></div>
-            <Button variant="outline" size="sm" onClick={refreshAll} disabled={refreshing}><RefreshCw className={refreshing ? 'animate-spin' : undefined} />刷新</Button>
-          </div>
-          <Link to="/app/setup" className="group flex min-h-[112px] items-center justify-between gap-4 overflow-hidden rounded-2xl bg-primary p-5 text-primary-foreground shadow-md sm:p-6">
-            <div className="min-w-0"><p className="text-xs font-semibold tracking-wide text-white/75">DNSFORGE CONNECT</p><h2 className="mt-2 text-xl font-semibold">私人 DNS 设置</h2><p className="mt-1 truncate text-sm text-white/80">{dnsConfig?.doh_url || '查看专属接入地址与设备配置'}</p></div>
-            <span className="grid size-11 shrink-0 place-items-center rounded-full bg-white/15 transition-transform group-hover:translate-x-1"><ArrowRight className="size-5" /></span>
-          </Link>
-          <div className="flex items-center gap-2 overflow-x-auto rounded-2xl border border-border bg-card p-1.5" aria-label="统计时段">
-            {RANGES.map((r) => <button key={r.value} type="button" aria-pressed={range === r.value} onClick={() => setRange(r.value)} className={`min-h-10 shrink-0 rounded-xl px-3 text-xs font-medium transition-colors ${range === r.value ? 'bg-primary text-primary-foreground shadow-sm' : 'text-muted-foreground hover:bg-muted'}`}>{r.label}</button>)}
-          </div>
-        </div>
+        <UserGreeting
+          username={user?.username ?? ''}
+          actions={
+            <div className="flex flex-wrap items-center gap-2">
+              <Select value={range} onValueChange={(v) => setRange(v as StatsRange)}>
+                <SelectTrigger className="h-9 w-28 text-xs">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {RANGES.map((r) => (
+                    <SelectItem key={r.value} value={r.value}>
+                      {r.label}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+              <Button variant="outline" size="sm" onClick={refreshAll} disabled={refreshing}>
+                <RefreshCw className={refreshing ? 'animate-spin' : undefined} />
+                刷新
+              </Button>
+              <Button variant="outline" size="sm" asChild>
+                <Link to="/app/setup">
+                  <BookOpen />
+                  接入配置
+                </Link>
+              </Button>
+              <Button variant="outline" size="sm" asChild>
+                <Link to="/app/upstream-monitor">
+                  <ChartNoAxesCombined />
+                  上游延迟
+                </Link>
+              </Button>
+            </div>
+          }
+        />
       )}
-      {isAdmin && <div className="flex gap-2 overflow-x-auto" aria-label="统计时段">{RANGES.map((r) => <button key={r.value} type="button" aria-pressed={range === r.value} onClick={() => setRange(r.value)} className={`min-h-10 shrink-0 rounded-xl px-3 text-xs font-medium ${range === r.value ? 'bg-primary text-primary-foreground' : 'border border-border text-muted-foreground'}`}>{r.label}</button>)}</div>}
+
 
 
       {/* 统计卡：1 -> 2 -> 4 列 */}

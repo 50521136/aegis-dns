@@ -867,6 +867,8 @@ type AppVersion struct {
 	SHA256     string `json:"sha256"`
 	Notes      string `json:"notes"`
 	ReleasedAt int64  `json:"released_at"`
+	// BonusDays is used only by the Android release channel for its first-install reward.
+	BonusDays int `json:"bonus_days"`
 }
 
 // RollupRow 是一行 5 分钟粒度的统计聚合。

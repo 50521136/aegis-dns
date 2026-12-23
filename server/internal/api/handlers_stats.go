@@ -393,7 +393,19 @@ func (s *Server) handlePublicConfig(w http.ResponseWriter, r *http.Request) {
 		writeStoreError(w, err, "")
 		return
 	}
+	appRelease, appErr := s.store.GetAppVersion(r.Context(), "android")
+	if appErr != nil && appErr != store.ErrNotFound {
+		writeStoreError(w, appErr, "")
+		return
+	}
+	appLatestVersion, appDownloadURL, appReleaseNotes := "", "", ""
+	if appRelease != nil {
+		appLatestVersion, appDownloadURL, appReleaseNotes = appRelease.Version, appRelease.URL, appRelease.Notes
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
+		"app_latest_version":   appLatestVersion,
+		"app_download_url":     appDownloadURL,
+		"app_release_notes":    appReleaseNotes,
 		"allow_register":       set.AllowRegister,
 		"require_invite":       set.InviteCode != "",
 		"require_email_verify": set.EmailVerifyRegister,

@@ -1,8 +1,7 @@
-import { ForgeMark } from '@/components/ForgeMark'
 import { useEffect, useState } from 'react'
 import { matchPath, NavLink, Outlet, useLocation } from 'react-router-dom'
 import { motion } from 'framer-motion'
-import { X } from 'lucide-react'
+import { ShieldCheck, X } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { useAuth } from '@/hooks/useAuth'
 import { useIsDesktop } from '@/hooks/useMediaQuery'
@@ -72,7 +71,9 @@ function MobileDrawer({ open, onClose }: { open: boolean; onClose: () => void })
       >
         <div className="flex h-16 items-center justify-between px-5">
           <div className="flex items-center gap-2.5">
-            <ForgeMark className="size-9 shrink-0" />
+            <div className="flex size-9 items-center justify-center rounded-xl bg-primary text-primary-foreground">
+              <ShieldCheck className="size-5" />
+            </div>
             <p className="text-base font-bold">DNSForge</p>
           </div>
           <button
