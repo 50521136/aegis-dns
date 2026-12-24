@@ -175,17 +175,44 @@ jobs:
           if [ -s notes.md ]; then echo "has_notes=true" >> "$GITHUB_OUTPUT"; else echo "has_notes=false" >> "$GITHUB_OUTPUT"; fi
           cat notes.md
 
-      - name: Upload to release
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
-          files: |
-            out/*.tar.gz
-            out/*.zip
-          body_path: ${{ steps.notes.outputs.has_notes == 'true' && 'notes.md' || '' }}
-          generate_release_notes: ${{ steps.notes.outputs.has_notes != 'true' }}
-          draft: false
-          prerelease: false
+      # 用 gh 自己创建 release 并逐个上传，而不是让 action 一次性完成：
+      # 同一秒推两个 tag 会并发起两个 workflow、10 个 job 同时写同一个仓库，
+      # 上传撞上 GitHub 的二级限流就整步失败，导致某个平台缺资产，
+      # 依赖它的 checksums job 也会被跳过。这里做幂等 + 重试。
+      - name: Publish release assets
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+          HAS_NOTES: ${{ steps.notes.outputs.has_notes }}
+        run: |
+          set -euo pipefail
+          # 五个平台 job 并发：第一个创建 release 的赢，其余容忍 already exists。
+          for attempt in 1 2 3 4 5; do
+            if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then break; fi
+            if [ "$HAS_NOTES" = "true" ]; then
+              gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --title "$TAG" --notes-file notes.md || true
+            else
+              gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --title "$TAG" --generate-notes || true
+            fi
+            sleep $((attempt * 5))
+          done
+          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null
+          for f in out/*.tar.gz out/*.zip; do
+            [ -e "$f" ] || continue
+            name=$(basename "$f")
+            for attempt in 1 2 3 4 5; do
+              if gh release upload "$TAG" "$f" --repo "$GITHUB_REPOSITORY" --clobber; then
+                echo "已上传 $name"
+                break
+              fi
+              echo "::warning::$name 第 $attempt 次上传失败，稍后重试"
+              if [ "$attempt" = "5" ]; then
+                echo "::error::$name 连续 5 次上传失败"
+                exit 1
+              fi
+              sleep $((attempt * 10))
+            done
+          done
 
   # ---------------------------------------------------------------------------
   # 3. 汇总校验和（独立 job：必须在所有平台产物都上传完才能算）
@@ -193,6 +220,9 @@ jobs:
   checksums:
     name: Checksums
     needs: release
+    # 某个平台失败时不能静默跳过：缺一个 Linux 包就等于整版没法升级。
+    # 这里照常运行，但先核对五个平台的产物都在，不齐直接失败。
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     steps:
       - name: Download all assets and compute checksums
@@ -201,9 +231,25 @@ jobs:
         run: |
           set -euo pipefail
           TAG="${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}"
+          VER="${TAG#v}"
           mkdir -p assets && cd assets
-          gh release download "$TAG" --repo "${{ github.repository }}" --pattern '*.tar.gz' --pattern '*.zip' --clobber
+          # 逐个拉取并重试，避免又一次被限流挡掉。
+          for attempt in 1 2 3 4 5; do
+            if gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern '*.tar.gz' --pattern '*.zip' --clobber; then break; fi
+            [ "$attempt" = "5" ] && { echo "::error::下载产物失败"; exit 1; }
+            sleep $((attempt * 10))
+          done
+          missing=0
+          for bin in apid dnsd; do
+            for target in linux-amd64 linux-arm64 darwin-amd64 darwin-arm64; do
+              f="aegis-${bin}-${VER}-${target}.tar.gz"
+              [ -f "$f" ] || { echo "::error::缺少 $f"; missing=1; }
+            done
+            f="aegis-${bin}-${VER}-windows-amd64.zip"
+            [ -f "$f" ] || { echo "::error::缺少 $f"; missing=1; }
+          done
+          [ "$missing" = "0" ] || { echo "::error::产物不全，拒绝生成 checksums"; ls -l; exit 1; }
           sha256sum *.tar.gz *.zip > checksums.txt
           echo "生成的校验和："
           cat checksums.txt
-          gh release upload "$TAG" checksums.txt --repo "${{ github.repository }}" --clobber
+          gh release upload "$TAG" checksums.txt --repo "$GITHUB_REPOSITORY" --clobber
